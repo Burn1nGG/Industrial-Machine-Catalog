@@ -11,6 +11,7 @@ def build():
     
     # Path separators for PyInstaller --add-data (Windows uses ;)
     sep = ';' if sys.platform.startswith('win') else ':'
+    icon_file = os.path.join(project_dir, 'src', 'new_icon.ico')
 
     cmd = [
         sys.executable, "-m", "PyInstaller",
@@ -18,8 +19,10 @@ def build():
         "--onefile",
         "--windowed",
         "--clean",
+        f"--icon={icon_file}",
         f"--add-data={os.path.join(project_dir, 'config.json')}{sep}.",
         f"--add-data={os.path.join(project_dir, 'database')}{sep}database",
+        f"--add-data={os.path.join(project_dir, 'src')}{sep}src",
         main_script
     ]
 

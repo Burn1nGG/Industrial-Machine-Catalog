@@ -38,14 +38,27 @@ class DBSettingsDialog(QDialog):
         self.port_input.setValue(int(curr_db.get("port", 5432)))
         self.dbname_input = QLineEdit(curr_db.get("dbname", "postgres"))
         self.user_input = QLineEdit(curr_db.get("user", "postgres"))
-        self.pass_input = QLineEdit(curr_db.get("password", "superuser"))
+
+        curr_pass = self.db_manager.get_db_password(
+            curr_db.get("host"),
+            curr_db.get("port"),
+            curr_db.get("dbname"),
+            curr_db.get("user")
+        )
+        self.pass_input = QLineEdit(curr_pass)
         self.pass_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.pass_input.setPlaceholderText("Пароль пользователя БД")
+        self.pass_input.setToolTip("Пароль сохраняется в защищенном хранилище учетных данных Windows (Credential Manager), а не в файле config.json")
+
+        vault_hint = QLabel("🔒 Пароль хранится в защищенном хранилище Windows Credential Manager")
+        vault_hint.setStyleSheet("color: #38BDF8; font-size: 11px; margin-top: 2px;")
 
         db_layout.addRow("Сервер (Host):", self.host_input)
         db_layout.addRow("Порт (Port):", self.port_input)
         db_layout.addRow("Имя БД (Database):", self.dbname_input)
         db_layout.addRow("Пользователь (User):", self.user_input)
         db_layout.addRow("Пароль (Password):", self.pass_input)
+        db_layout.addRow("", vault_hint)
 
         layout.addWidget(db_group)
 
@@ -162,14 +175,15 @@ class DBSettingsDialog(QDialog):
 
     def on_save(self):
         cfg = self.get_form_config()
-        if self.db_manager.save_config(cfg):
+        if self.db_manager.save_config(cfg, password=self.pass_input.text()):
             self.folder_router.config = cfg["storage"]
             self.folder_router._cached_base_path = None
             self.folder_router._cached_desc = None
             QMessageBox.information(
                 self,
                 "Сохранено",
-                f"Настройки успешно сохранены в:\n{self.db_manager.config_file}"
+                f"Настройки успешно сохранены в:\n{self.db_manager.config_file}\n\n"
+                f"Пароль базы данных защищен и сохранен в Windows Credential Manager."
             )
             self.accept()
         else:

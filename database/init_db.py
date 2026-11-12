@@ -42,13 +42,27 @@ def init_database(db_config=None):
 
     print(f"Connecting to PostgreSQL at {db_config.get('host')}:{db_config.get('port')} DB: {db_config.get('dbname')}...")
     
+    pwd = db_config.get('password')
+    if not pwd:
+        try:
+            import credential_manager
+            pwd = credential_manager.get_db_password(
+                host=db_config.get('host'),
+                port=db_config.get('port'),
+                dbname=db_config.get('dbname'),
+                user=db_config.get('user'),
+                default='superuser'
+            )
+        except Exception:
+            pwd = 'superuser'
+
     try:
         conn = psycopg2.connect(
             host=db_config.get('host', 'localhost'),
             port=db_config.get('port', 5432),
             dbname=db_config.get('dbname', 'postgres'),
             user=db_config.get('user', 'postgres'),
-            password=db_config.get('password', 'superuser'),
+            password=pwd,
             connect_timeout=5
         )
         conn.autocommit = True

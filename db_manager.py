@@ -5,9 +5,11 @@ Handles PostgreSQL connection, query execution, and the new equipment.* schema.
 import os
 import sys
 import json
+import copy
 import psycopg2
 from psycopg2.extras import RealDictCursor
 from auth_manager import AuthManager
+import credential_manager
 
 
 def safe_str_err(e):
@@ -69,55 +71,110 @@ class DatabaseManager:
         self.connection_failed_before = False
         self.auth_manager = AuthManager(self)
 
+    def get_db_password(self, host=None, port=None, dbname=None, user=None, default=""):
+        """Retrieves DB password from Windows Credential Manager or fallback."""
+        db_cfg = self.config.get("db", {}) if hasattr(self, "config") and self.config else {}
+        h = host or db_cfg.get("host", "localhost")
+        p = port or db_cfg.get("port", 5432)
+        d = dbname or db_cfg.get("dbname", "postgres")
+        u = user or db_cfg.get("user", "postgres")
+        return credential_manager.get_db_password(host=h, port=p, dbname=d, user=u, default=default)
+
+    def set_db_password(self, password, host=None, port=None, dbname=None, user=None):
+        """Saves DB password securely into Windows Credential Manager."""
+        db_cfg = self.config.get("db", {}) if hasattr(self, "config") and self.config else {}
+        h = host or db_cfg.get("host", "localhost")
+        p = port or db_cfg.get("port", 5432)
+        d = dbname or db_cfg.get("dbname", "postgres")
+        u = user or db_cfg.get("user", "postgres")
+        return credential_manager.set_db_password(password, host=h, port=p, dbname=d, user=u)
+
     def load_config(self):
+        cfg = None
         # 1. If self.config_file exists, load it
         if os.path.exists(self.config_file):
             try:
                 with open(self.config_file, 'r', encoding='utf-8') as f:
-                    return json.load(f)
+                    cfg = json.load(f)
             except Exception as e:
                 print(f"Error loading config from {self.config_file}: {e}")
 
         # 2. If running frozen and self.config_file does not exist yet,
         # read the bundled template from sys._MEIPASS
-        if getattr(sys, 'frozen', False):
+        if cfg is None and getattr(sys, 'frozen', False):
             meipass = getattr(sys, '_MEIPASS', '')
             bundled = os.path.join(meipass, 'config.json')
             if os.path.exists(bundled):
                 try:
                     with open(bundled, 'r', encoding='utf-8') as f:
                         cfg = json.load(f)
-                    try:
-                        os.makedirs(os.path.dirname(self.config_file), exist_ok=True)
-                        with open(self.config_file, 'w', encoding='utf-8') as f:
-                            json.dump(cfg, f, indent=2, ensure_ascii=False)
-                    except Exception:
-                        pass
-                    return cfg
                 except Exception:
                     pass
 
-        # 3. Default configuration
-        return {
-            "db": {
-                "host": "localhost",
-                "port": 5432,
-                "dbname": "postgres",
-                "user": "postgres",
-                "password": "superuser"
-            },
-            "storage": {
-                "network_drive_path": "S:\\New Archive",
-                "unc_path": "\\\\Synology_DS423\\Share_folder",
-                "unc_path_alt": "\\\\100.76.39.21\\Share_folder",
-                "unc_path_ip": "\\\\192.168.1.68\\Share_folder",
-                "fallback_local_path": "",
-                "path_mode": 1
+        # 3. Default configuration if still None
+        if cfg is None:
+            cfg = {
+                "db": {
+                    "host": "localhost",
+                    "port": 5432,
+                    "dbname": "postgres",
+                    "user": "postgres"
+                },
+                "storage": {
+                    "network_drive_path": "S:\\New Archive",
+                    "unc_path": "\\\\Synology_DS423\\Share_folder",
+                    "unc_path_alt": "\\\\100.76.39.21\\Share_folder",
+                    "unc_path_ip": "\\\\192.168.1.68\\Share_folder",
+                    "fallback_local_path": "",
+                    "path_mode": 1
+                }
             }
-        }
 
-    def save_config(self, new_config):
-        self.config = new_config
+        # 4. Seamless migration: If config contains plain-text password, migrate it to Windows Vault
+        # and sanitize the json file so the password is no longer stored in plain text.
+        db_sec = cfg.get("db", {})
+        if "password" in db_sec:
+            raw_pwd = db_sec.pop("password", None)
+            if raw_pwd:
+                self.set_db_password(
+                    raw_pwd,
+                    host=db_sec.get("host"),
+                    port=db_sec.get("port"),
+                    dbname=db_sec.get("dbname"),
+                    user=db_sec.get("user")
+                )
+            try:
+                os.makedirs(os.path.dirname(self.config_file), exist_ok=True)
+                with open(self.config_file, 'w', encoding='utf-8') as f:
+                    json.dump(cfg, f, indent=2, ensure_ascii=False)
+            except Exception as e:
+                print(f"Error sanitizing config file: {e}")
+
+        return cfg
+
+    def save_config(self, new_config, password=None):
+        cfg_to_save = copy.deepcopy(new_config)
+        db_sec = cfg_to_save.get("db", {})
+
+        # Extract password either from explicit parameter or from new_config["db"]["password"]
+        pwd = password
+        if pwd is None and "password" in db_sec:
+            pwd = db_sec["password"]
+
+        if pwd is not None:
+            self.set_db_password(
+                pwd,
+                host=db_sec.get("host"),
+                port=db_sec.get("port"),
+                dbname=db_sec.get("dbname"),
+                user=db_sec.get("user")
+            )
+
+        # Ensure plaintext password is never written to JSON
+        if "password" in db_sec:
+            del db_sec["password"]
+
+        self.config = cfg_to_save
         self.connection_failed_before = False
         try:
             os.makedirs(os.path.dirname(self.config_file), exist_ok=True)
@@ -130,12 +187,18 @@ class DatabaseManager:
 
     def get_connection(self):
         db_cfg = self.config.get("db", {})
+        host = db_cfg.get('host', 'localhost')
+        port = db_cfg.get('port', 5432)
+        dbname = db_cfg.get('dbname', 'postgres')
+        user = db_cfg.get('user', 'postgres')
+        password = self.get_db_password(host=host, port=port, dbname=dbname, user=user)
+
         return psycopg2.connect(
-            host=db_cfg.get('host', 'localhost'),
-            port=db_cfg.get('port', 5432),
-            dbname=db_cfg.get('dbname', 'postgres'),
-            user=db_cfg.get('user', 'postgres'),
-            password=db_cfg.get('password', 'superuser'),
+            host=host,
+            port=port,
+            dbname=dbname,
+            user=user,
+            password=password,
             connect_timeout=2
         )
 
@@ -150,13 +213,25 @@ class DatabaseManager:
     def test_connection(self, db_cfg=None):
         if db_cfg is None:
             db_cfg = self.config.get("db", {})
+        host = db_cfg.get('host', 'localhost')
+        port = db_cfg.get('port', 5432)
+        dbname = db_cfg.get('dbname', 'postgres')
+        user = db_cfg.get('user', 'postgres')
+
+        # If explicitly passed in db_cfg (e.g. from settings dialog test), use it;
+        # otherwise retrieve from Windows Credential Manager.
+        if 'password' in db_cfg and db_cfg['password'] is not None:
+            password = db_cfg['password']
+        else:
+            password = self.get_db_password(host=host, port=port, dbname=dbname, user=user)
+
         try:
             conn = psycopg2.connect(
-                host=db_cfg.get('host', 'localhost'),
-                port=db_cfg.get('port', 5432),
-                dbname=db_cfg.get('dbname', 'postgres'),
-                user=db_cfg.get('user', 'postgres'),
-                password=db_cfg.get('password', 'superuser'),
+                host=host,
+                port=port,
+                dbname=dbname,
+                user=user,
+                password=password,
                 connect_timeout=2
             )
             conn.close()
@@ -671,3 +746,36 @@ class DatabaseManager:
             self.use_demo_mode = False
             self.connection_failed_before = False
             return False, f"Не удалось сохранить данные в PostgreSQL: {safe_str_err(e)}"
+
+    def update_machine_folder_path(self, machine_id, new_folder_path):
+        """
+        Обновляет путь к папке станка (folder_path) в таблице equipment.machines.
+        Разрешено только пользователям с правами редактора (editor) или администратора (admin).
+        """
+        if not machine_id:
+            return False, "ID станка не указан."
+
+        auth = getattr(self, 'auth_manager', None)
+        if auth and not auth.can_edit():
+            return False, "Недостаточно прав для изменения пути к папке (требуются права редактора или администратора)."
+
+        try:
+            conn = self.get_connection()
+            cur = conn.cursor()
+            cur.execute(
+                """
+                UPDATE equipment.machines
+                SET folder_path = %s,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = %s
+                """,
+                (new_folder_path, machine_id)
+            )
+            conn.commit()
+            cur.close()
+            conn.close()
+            return True, "Путь к папке оборудования успешно обновлен в базе данных."
+        except Exception as e:
+            err = safe_str_err(e)
+            print(f"DB Error update_machine_folder_path: {err}")
+            return False, f"Ошибка обновления пути к папке в БД: {err}"

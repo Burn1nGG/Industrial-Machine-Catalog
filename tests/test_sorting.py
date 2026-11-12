@@ -70,5 +70,73 @@ class TestEquipmentSorting(unittest.TestCase):
         res = MainWindow._sort_equipment_items(self.mw, items, 6)
         self.assertEqual(res, items)
 
+    def test_default_multi_column_sorting_workshop_and_inv(self):
+        items = [
+            {'inventory_number': '15', 'workshop_name': 'Цех 02', 'name': 'A'},
+            {'inventory_number': '100', 'workshop_name': 'Цех 01', 'name': 'B'},
+            {'inventory_number': '2', 'workshop_name': 'Цех 01', 'name': 'C'},
+            {'inventory_number': '3', 'workshop_name': 'Цех 02', 'name': 'D'},
+        ]
+
+        self.mw._sort_columns = [
+            (2, Qt.SortOrder.AscendingOrder),  # Цех ASC
+            (0, Qt.SortOrder.AscendingOrder),  # Инв. № ASC
+        ]
+        res = MainWindow._sort_equipment_items(self.mw, items)
+
+        # Expected:
+        # Цех 01: 2, 100
+        # Цех 02: 3, 15
+        expected_pairs = [
+            ('Цех 01', '2'),
+            ('Цех 01', '100'),
+            ('Цех 02', '3'),
+            ('Цех 02', '15'),
+        ]
+        actual_pairs = [(x['workshop_name'], x['inventory_number']) for x in res]
+        self.assertEqual(actual_pairs, expected_pairs)
+
+    def test_multi_column_sorting_mixed_directions(self):
+        items = [
+            {'inventory_number': '15', 'workshop_name': 'Цех 02'},
+            {'inventory_number': '100', 'workshop_name': 'Цех 01'},
+            {'inventory_number': '2', 'workshop_name': 'Цех 01'},
+            {'inventory_number': '3', 'workshop_name': 'Цех 02'},
+        ]
+
+        # Цех ASC, Инв. № DESC
+        self.mw._sort_columns = [
+            (2, Qt.SortOrder.AscendingOrder),
+            (0, Qt.SortOrder.DescendingOrder),
+        ]
+        res = MainWindow._sort_equipment_items(self.mw, items)
+
+        expected_pairs = [
+            ('Цех 01', '100'),
+            ('Цех 01', '2'),
+            ('Цех 02', '15'),
+            ('Цех 02', '3'),
+        ]
+        actual_pairs = [(x['workshop_name'], x['inventory_number']) for x in res]
+        self.assertEqual(actual_pairs, expected_pairs)
+
+    def test_sort_description_formatting(self):
+        self.mw._sort_columns = [
+            (2, Qt.SortOrder.AscendingOrder),
+            (0, Qt.SortOrder.AscendingOrder),
+        ]
+        desc_short = MainWindow._get_sort_description(self.mw, verbose=False)
+        self.assertEqual(desc_short, "«Цех» ▲¹ → «Инв. №» ▲²")
+
+        desc_verbose = MainWindow._get_sort_description(self.mw, verbose=True)
+        self.assertEqual(desc_verbose, "«Цех» (по возрастанию ▲¹) → «Инв. №» (по возрастанию ▲²)")
+
+    def test_default_sort_columns_constants(self):
+        from ui.main_window import DEFAULT_SORT_COLUMNS
+        self.assertEqual(DEFAULT_SORT_COLUMNS, [
+            (2, Qt.SortOrder.AscendingOrder),
+            (0, Qt.SortOrder.AscendingOrder)
+        ])
+
 if __name__ == '__main__':
     unittest.main()

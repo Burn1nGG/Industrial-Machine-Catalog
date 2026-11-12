@@ -401,9 +401,20 @@ class DetailCardDialog(QDialog):
         self.status_combo.setCurrentText(initial_status)
         self.status_combo.currentTextChanged.connect(self._on_status_changed)
 
+        folder_row = QHBoxLayout()
+        folder_row.setSpacing(6)
         self.folder_path_input = QLineEdit(str(self.eq_data.get('folder_path', self.eq_data.get('sub_folder', ''))))
         self.folder_path_input.setMinimumHeight(32)
         self.folder_path_input.setPlaceholderText("Относительный или прямой путь к папке станка в архиве")
+        folder_row.addWidget(self.folder_path_input, 1)
+
+        self.btn_browse_folder = QPushButton("📂 Обзор...")
+        self.btn_browse_folder.setObjectName("SettingsButton")
+        self.btn_browse_folder.setFixedHeight(32)
+        self.btn_browse_folder.setStyleSheet("font-size: 11px; padding: 2px 8px;")
+        self.btn_browse_folder.setToolTip("Выбрать папку станка в сетевом архиве New Archive")
+        self.btn_browse_folder.clicked.connect(self.on_browse_folder)
+        folder_row.addWidget(self.btn_browse_folder)
 
         tab1_form.addRow("Инвентарный номер:", self.inv_input)
         tab1_form.addRow("Название станка:", self.name_input)
@@ -411,7 +422,7 @@ class DetailCardDialog(QDialog):
         tab1_form.addRow("Год ввода в эксплуатацию:", self.year_input)
         tab1_form.addRow("Цех размещения:", self.workshop_combo)
         tab1_form.addRow("Статус оборудования:", self.status_combo)
-        tab1_form.addRow("Путь к папке архива:", self.folder_path_input)
+        tab1_form.addRow("Путь к папке архива:", folder_row)
 
         specs_card_layout.addLayout(tab1_form)
 
@@ -579,7 +590,9 @@ class DetailCardDialog(QDialog):
         # Interactive column widths configuration
         m_hdr = self.maint_table.horizontalHeader()
         m_hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        m_hdr.setStretchLastSection(True)
+        m_hdr.setMinimumSectionSize(50)
+        m_hdr.setStretchLastSection(False)
+        m_hdr.setHighlightSections(True)
         
         self.maint_table.setColumnWidth(0, 55)
         self.maint_table.setColumnWidth(1, 115)
@@ -891,6 +904,25 @@ class DetailCardDialog(QDialog):
             self.tab3_folder_status_lbl.setText(text)
             self.tab3_folder_status_lbl.setStyleSheet(style)
 
+    def on_browse_folder(self):
+        from ui.folder_selection_helper import handle_missing_equipment_folder
+
+        def on_updated(new_rel_path, selected_full_path):
+            if hasattr(self, 'folder_path_input'):
+                self.folder_path_input.setText(new_rel_path)
+            if hasattr(self, 'sub_folder_input'):
+                self.sub_folder_input.setText(new_rel_path)
+            self.update_folder_status()
+            self.load_photo()
+
+        handle_missing_equipment_folder(
+            parent=self,
+            eq_data=self.eq_data,
+            db_manager=self.db_manager,
+            folder_router=self.folder_router,
+            on_updated_callback=on_updated
+        )
+
     def on_open_folder(self):
         target_path = self.folder_path_input.text().strip() if hasattr(self, 'folder_path_input') else ''
         if not target_path and hasattr(self, 'sub_folder_input'):
@@ -899,8 +931,26 @@ class DetailCardDialog(QDialog):
         self.eq_data['sub_folder'] = target_path
         self.eq_data['folder_path'] = target_path
         found, path, msg = self.folder_router.resolve_equipment_folder(self.eq_data)
-        if path:
+        if found:
             self.folder_router.open_folder_in_explorer(path)
+        else:
+            from ui.folder_selection_helper import handle_missing_equipment_folder
+
+            def on_updated(new_rel_path, selected_full_path):
+                if hasattr(self, 'folder_path_input'):
+                    self.folder_path_input.setText(new_rel_path)
+                if hasattr(self, 'sub_folder_input'):
+                    self.sub_folder_input.setText(new_rel_path)
+                self.update_folder_status()
+                self.load_photo()
+
+            handle_missing_equipment_folder(
+                parent=self,
+                eq_data=self.eq_data,
+                db_manager=self.db_manager,
+                folder_router=self.folder_router,
+                on_updated_callback=on_updated
+            )
 
     # =========================================================================
     # --- DOCUMENTATION LOGIC ---

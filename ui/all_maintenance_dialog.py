@@ -25,9 +25,9 @@ MAINT_TABLE_COLUMNS = [
     {"title": "Начало", "width": 95, "sortable": True},
     {"title": "Окончание", "width": 95, "sortable": True},
     {"title": "Тип / Категория", "width": 160, "sortable": True},
-    {"title": "Выполненные работы", "width": 300, "sortable": False},
-    {"title": "Неисправность / Примечания", "width": 300, "sortable": False},
-    {"title": "Действия", "width": 140, "sortable": False},
+    {"title": "Выполненные работы", "width": 320, "sortable": False},
+    {"title": "Неисправность / Примечания", "width": 320, "sortable": False},
+    {"title": "Действия", "width": 140, "sortable": False, "fixed": True},
 ]
 
 COMPACT_TABLE_STYLE = """
@@ -98,7 +98,7 @@ class AllMaintenanceDialog(QDialog):
         ws_lbl.setStyleSheet("font-size: 11px; font-weight: 600; color: #94A3B8;")
         self.ws_combo = QComboBox()
         self.ws_combo.addItem("— Все цеха —", 0)
-        self.ws_combo.setFixedHeight(28)
+        self.ws_combo.setFixedHeight(32)
         self.ws_combo.setMinimumWidth(110)
         filter_layout.addWidget(ws_lbl)
         filter_layout.addWidget(self.ws_combo, 2)
@@ -106,7 +106,7 @@ class AllMaintenanceDialog(QDialog):
         # Inventory number input
         self.num_input = QLineEdit()
         self.num_input.setPlaceholderText("Инв. № станка...")
-        self.num_input.setFixedHeight(28)
+        self.num_input.setFixedHeight(32)
         self.num_input.setMinimumWidth(100)
         self.num_input.returnPressed.connect(self.on_search)
         filter_layout.addWidget(self.num_input, 2)
@@ -114,7 +114,7 @@ class AllMaintenanceDialog(QDialog):
         # Machine name / model input
         self.name_input = QLineEdit()
         self.name_input.setPlaceholderText("Название / модель станка...")
-        self.name_input.setFixedHeight(28)
+        self.name_input.setFixedHeight(32)
         self.name_input.setMinimumWidth(140)
         self.name_input.returnPressed.connect(self.on_search)
         filter_layout.addWidget(self.name_input, 3)
@@ -122,7 +122,7 @@ class AllMaintenanceDialog(QDialog):
         # Keyword search in work & notes
         self.text_input = QLineEdit()
         self.text_input.setPlaceholderText("Поиск в работах и поломках...")
-        self.text_input.setFixedHeight(28)
+        self.text_input.setFixedHeight(32)
         self.text_input.setMinimumWidth(140)
         self.text_input.returnPressed.connect(self.on_search)
         filter_layout.addWidget(self.text_input, 3)
@@ -130,14 +130,14 @@ class AllMaintenanceDialog(QDialog):
         # Search & Reset buttons
         self.btn_search = QPushButton("🔍 Найти")
         self.btn_search.setObjectName("SearchButton")
-        self.btn_search.setFixedHeight(28)
+        self.btn_search.setFixedHeight(32)
         self.btn_search.setStyleSheet("font-size: 12px; padding: 4px 12px;")
         self.btn_search.clicked.connect(self.on_search)
         filter_layout.addWidget(self.btn_search)
 
         self.btn_reset = QPushButton("🔄 Сброс")
         self.btn_reset.setObjectName("ResetButton")
-        self.btn_reset.setFixedHeight(28)
+        self.btn_reset.setFixedHeight(32)
         self.btn_reset.setStyleSheet("font-size: 12px; padding: 4px 10px;")
         self.btn_reset.clicked.connect(self.on_reset)
         filter_layout.addWidget(self.btn_reset)
@@ -215,8 +215,10 @@ class AllMaintenanceDialog(QDialog):
 
         for idx, col_info in enumerate(MAINT_TABLE_COLUMNS):
             self.table.setColumnWidth(idx, col_info["width"])
-            if not col_info["sortable"]:
+            if col_info.get("fixed", False):
                 header.setSectionResizeMode(idx, QHeaderView.ResizeMode.Fixed)
+            else:
+                header.setSectionResizeMode(idx, QHeaderView.ResizeMode.Interactive)
 
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
@@ -665,8 +667,16 @@ class AllMaintenanceDialog(QDialog):
             machine_data = dict(record)
 
         found, path, msg = self.folder_router.resolve_equipment_folder(machine_data)
-        if path:
+        if found:
             self.folder_router.open_folder_in_explorer(path)
+        else:
+            from ui.folder_selection_helper import handle_missing_equipment_folder
+            handle_missing_equipment_folder(
+                parent=self,
+                eq_data=machine_data,
+                db_manager=self.db_manager,
+                folder_router=self.folder_router
+            )
 
     def on_open_current_card(self):
         if self.current_record:

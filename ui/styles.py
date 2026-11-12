@@ -57,7 +57,16 @@ QLabel {
     font-weight: 500;
 }
 
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTextEdit {
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
+    background-color: #0F172A;
+    border: 1px solid #475569;
+    border-radius: 6px;
+    padding: 3px 10px;
+    color: #F8FAFC;
+    selection-background-color: #0284C7;
+}
+
+QTextEdit {
     background-color: #0F172A;
     border: 1px solid #475569;
     border-radius: 6px;
@@ -66,7 +75,7 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTextEdit {
     selection-background-color: #0284C7;
 }
 
-QLineEdit:focus, QComboBox:focus, QTextEdit:focus {
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QTextEdit:focus {
     border: 1.5px solid #38BDF8;
     background-color: #161F33;
 }

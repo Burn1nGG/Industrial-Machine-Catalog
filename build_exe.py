@@ -19,6 +19,8 @@ def build():
         "--onefile",
         "--windowed",
         "--clean",
+        "--collect-all=keyring",
+        "--hidden-import=keyring.backends.Windows",
         f"--icon={icon_file}",
         f"--add-data={os.path.join(project_dir, 'config.json')}{sep}.",
         f"--add-data={os.path.join(project_dir, 'database')}{sep}database",

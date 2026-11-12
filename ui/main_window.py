@@ -3,7 +3,7 @@ Main Application Window for Industrial Equipment Catalog.
 """
 import re
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QLineEdit, QComboBox, QPushButton, QTableWidget, QTableWidgetItem,
     QHeaderView, QFrame, QMessageBox, QStatusBar
 )
@@ -28,6 +28,14 @@ TABLE_COLUMNS = [
     {"title": "Действия", "width": 135, "sortable": False},
 ]
 
+# Исходная сортировка: сначала по цехам (возр.), затем по инвентарному номеру (возр.)
+DEFAULT_SORT_COLUMNS = [
+    (2, Qt.SortOrder.AscendingOrder),  # Столбец 2: Цех
+    (0, Qt.SortOrder.AscendingOrder),  # Столбец 0: Инв. №
+]
+
+SUPERSCRIPTS = {1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵", 6: "⁶"}
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -40,8 +48,8 @@ class MainWindow(QMainWindow):
         self.folder_router = FolderRouter(self.db_manager.config.get("storage"))
 
         self.equipment_list = []
-        self._active_sort_column = None
-        self._active_sort_order = Qt.SortOrder.AscendingOrder
+        self._sort_columns = list(DEFAULT_SORT_COLUMNS)
+        self._sync_legacy_sort_attrs()
         
         # Apply Modern QSS Styling
         self.setStyleSheet(STYLESHEET)
@@ -126,41 +134,41 @@ class MainWindow(QMainWindow):
 
         # Workshop Dropdown (Цех)
         ws_lbl = QLabel("Цех:")
-        ws_lbl.setStyleSheet("font-size: 11px; font-weight: 600; color: #94A3B8;")
+        ws_lbl.setStyleSheet("font-size: 12px; font-weight: 600; color: #94A3B8;")
         self.ws_combo = QComboBox()
         self.ws_combo.addItem("— Все цеха —", 0)
-        self.ws_combo.setFixedHeight(28)
-        self.ws_combo.setMinimumWidth(110)
+        self.ws_combo.setFixedHeight(32)
+        self.ws_combo.setMinimumWidth(120)
         filter_layout.addWidget(ws_lbl)
         filter_layout.addWidget(self.ws_combo, 2)
 
         # Machine Number / Inventory Number
         self.num_input = QLineEdit()
         self.num_input.setPlaceholderText("Инв. / серийный номер...")
-        self.num_input.setFixedHeight(28)
-        self.num_input.setMinimumWidth(120)
+        self.num_input.setFixedHeight(32)
+        self.num_input.setMinimumWidth(130)
         self.num_input.returnPressed.connect(self.on_search)
         filter_layout.addWidget(self.num_input, 2)
 
         # Machine Name / Model
         self.name_input = QLineEdit()
         self.name_input.setPlaceholderText("Название / модель станка / ЧПУ...")
-        self.name_input.setFixedHeight(28)
-        self.name_input.setMinimumWidth(160)
+        self.name_input.setFixedHeight(32)
+        self.name_input.setMinimumWidth(180)
         self.name_input.returnPressed.connect(self.on_search)
         filter_layout.addWidget(self.name_input, 3)
 
         # Action Buttons
         self.btn_search = QPushButton("🔍 Найти")
         self.btn_search.setObjectName("SearchButton")
-        self.btn_search.setFixedHeight(28)
+        self.btn_search.setFixedHeight(32)
         self.btn_search.setStyleSheet("font-size: 12px; padding: 4px 14px;")
         self.btn_search.clicked.connect(self.on_search)
         filter_layout.addWidget(self.btn_search)
 
         self.btn_reset = QPushButton("🔄 Сброс")
         self.btn_reset.setObjectName("ResetButton")
-        self.btn_reset.setFixedHeight(28)
+        self.btn_reset.setFixedHeight(32)
         self.btn_reset.setStyleSheet("font-size: 12px; padding: 4px 12px;")
         self.btn_reset.clicked.connect(self.on_reset)
         filter_layout.addWidget(self.btn_reset)
@@ -248,6 +256,32 @@ class MainWindow(QMainWindow):
         self.db_status_pill.style().unpolish(self.db_status_pill)
         self.db_status_pill.style().polish(self.db_status_pill)
 
+    def _sync_legacy_sort_attrs(self):
+        if hasattr(self, '_sort_columns') and self._sort_columns:
+            self._active_sort_column = self._sort_columns[0][0]
+            self._active_sort_order = self._sort_columns[0][1]
+        else:
+            self._active_sort_column = None
+            self._active_sort_order = Qt.SortOrder.AscendingOrder
+
+    def _get_sort_description(self, verbose=False):
+        sort_cols = getattr(self, '_sort_columns', DEFAULT_SORT_COLUMNS)
+        if not sort_cols:
+            return ""
+        parts = []
+        is_multi = len(sort_cols) > 1
+        for rank, (col, order) in enumerate(sort_cols, 1):
+            if col < len(TABLE_COLUMNS):
+                title = TABLE_COLUMNS[col]["title"]
+                arrow = "▲" if order == Qt.SortOrder.AscendingOrder else "▼"
+                sup = SUPERSCRIPTS.get(rank, str(rank)) if is_multi else ""
+                if verbose:
+                    ord_name = "по возрастанию" if order == Qt.SortOrder.AscendingOrder else "по убыванию"
+                    parts.append(f"«{title}» ({ord_name} {arrow}{sup})")
+                else:
+                    parts.append(f"«{title}» {arrow}{sup}")
+        return " → ".join(parts)
+
     def on_search(self):
         ws_id = self.ws_combo.currentData()
         num_val = self.num_input.text().strip()
@@ -278,13 +312,10 @@ class MainWindow(QMainWindow):
             search_desc.append(f"Название: '{name_val}'")
 
         filt_str = ", ".join(search_desc) if search_desc else "Все записи"
-        sort_desc = ""
-        if self._active_sort_column is not None and self._active_sort_column < len(TABLE_COLUMNS):
-            col_title = TABLE_COLUMNS[self._active_sort_column]["title"]
-            order_name = "по возрастанию ▲" if self._active_sort_order == Qt.SortOrder.AscendingOrder else "по убыванию ▼"
-            sort_desc = f" | Сортировка: {col_title} ({order_name})"
+        sort_desc = self._get_sort_description(verbose=True)
+        sort_str = f" | Сортировка: {sort_desc}" if sort_desc else ""
 
-        self.update_status_bar(f"Поиск завершен [{filt_str}]. Найдено: {len(self.equipment_list)} шт.{sort_desc}")
+        self.update_status_bar(f"Поиск завершен [{filt_str}]. Найдено: {len(self.equipment_list)} шт.{sort_str}")
 
     def _natural_sort_key(self, value):
         """Естественная сортировка для чисел, строк, IP-адресов и пустых значений."""
@@ -316,24 +347,60 @@ class MainWindow(QMainWindow):
             return self._natural_sort_key(eq.get('status'))
         return self._natural_sort_key("")
 
-    def _sort_equipment_items(self, equipment_items, column):
-        if column is None or column >= len(TABLE_COLUMNS) or not TABLE_COLUMNS[column]["sortable"]:
-            return list(equipment_items)
-        reverse = self._active_sort_order == Qt.SortOrder.DescendingOrder
-        return sorted(equipment_items, key=lambda eq: self._get_sort_value(eq, column), reverse=reverse)
+    def _sort_equipment_items(self, equipment_items, column=None):
+        if column is None:
+            sort_cols = getattr(self, '_sort_columns', DEFAULT_SORT_COLUMNS)
+        elif isinstance(column, int):
+            sort_cols = [(column, getattr(self, '_active_sort_order', Qt.SortOrder.AscendingOrder))]
+        elif isinstance(column, (list, tuple)):
+            sort_cols = column
+        else:
+            sort_cols = getattr(self, '_sort_columns', DEFAULT_SORT_COLUMNS)
+
+        result = list(equipment_items)
+        if not sort_cols:
+            return result
+
+        # Применяем стабильную сортировку в обратном порядке приоритета столбцов
+        for col, order in reversed(sort_cols):
+            if col < len(TABLE_COLUMNS) and TABLE_COLUMNS[col]["sortable"]:
+                reverse = (order == Qt.SortOrder.DescendingOrder)
+                result.sort(key=lambda eq: self._get_sort_value(eq, col), reverse=reverse)
+
+        return result
 
     def _update_header_labels(self):
         """Обновляет заголовки таблицы с визуальными индикаторами направления сортировки."""
+        sort_cols = getattr(self, '_sort_columns', DEFAULT_SORT_COLUMNS)
+        col_rank_order = {}
+        for rank, (col_idx, order) in enumerate(sort_cols, 1):
+            col_rank_order[col_idx] = (rank, order)
+
+        is_multi = len(sort_cols) > 1
+
         for idx, col_info in enumerate(TABLE_COLUMNS):
             base_title = col_info["title"]
             if col_info["sortable"]:
-                if self._active_sort_column == idx:
-                    arrow = " ▲" if self._active_sort_order == Qt.SortOrder.AscendingOrder else " ▼"
-                    header_text = f"{base_title}{arrow}"
-                    tooltip = f"Столбец: «{base_title}» (активна сортировка {'по возрастанию ▲' if self._active_sort_order == Qt.SortOrder.AscendingOrder else 'по убыванию ▼'}).\nНажмите для смены направления."
+                if idx in col_rank_order:
+                    rank, order = col_rank_order[idx]
+                    arrow = "▲" if order == Qt.SortOrder.AscendingOrder else "▼"
+                    sup = SUPERSCRIPTS.get(rank, str(rank)) if is_multi else ""
+                    header_text = f"{base_title} {arrow}{sup}"
+                    ord_text = 'по возрастанию' if order == Qt.SortOrder.AscendingOrder else 'по убыванию'
+                    rank_text = f" (уровень {rank})" if is_multi else ""
+                    tooltip = (
+                        f"Столбец: «{base_title}»{rank_text}\n"
+                        f"Активна сортировка {ord_text} {arrow}.\n"
+                        f"Клик: сменить направление или сбросить к стандарту.\n"
+                        f"Shift + клик: добавить/переключить в составной сортировке."
+                    )
                 else:
                     header_text = base_title
-                    tooltip = f"Нажмите для сортировки по столбцу «{base_title}»"
+                    tooltip = (
+                        f"Столбец: «{base_title}»\n"
+                        f"Клик: сортировать по этому столбцу.\n"
+                        f"Shift + клик: добавить к текущей сортировке."
+                    )
             else:
                 header_text = base_title
                 tooltip = base_title
@@ -347,14 +414,13 @@ class MainWindow(QMainWindow):
             item.setToolTip(tooltip)
 
     def display_equipment(self, equipment_items):
-        items_to_display = self._sort_equipment_items(equipment_items, self._active_sort_column)
+        items_to_display = self._sort_equipment_items(equipment_items)
         self.table.setRowCount(0)
 
-        sort_info = ""
-        if self._active_sort_column is not None and self._active_sort_column < len(TABLE_COLUMNS):
-            col_title = TABLE_COLUMNS[self._active_sort_column]["title"]
-            arrow = "▲" if self._active_sort_order == Qt.SortOrder.AscendingOrder else "▼"
-            sort_info = f"  •  Сортировка: «{col_title}» {arrow}"
+        sort_desc = self._get_sort_description(verbose=False)
+        sort_info = f"  •  Сортировка: {sort_desc}" if sort_desc else ""
+
+        self.results_count_lbl.setText(f"Найдено оборудования: {len(equipment_items)} шт.{sort_info}")
 
         self.results_count_lbl.setText(f"Найдено оборудования: {len(equipment_items)} шт.{sort_info}")
 
@@ -412,26 +478,49 @@ class MainWindow(QMainWindow):
 
     def _update_header_sort_state(self):
         header = self.table.horizontalHeader()
-        if self._active_sort_column is not None and self._active_sort_column < len(TABLE_COLUMNS) and TABLE_COLUMNS[self._active_sort_column]["sortable"]:
-            header.setSortIndicatorShown(True)
-            header.setSortIndicator(self._active_sort_column, self._active_sort_order)
-        else:
-            header.setSortIndicatorShown(False)
+        header.setSortIndicatorShown(False)
         self._update_header_labels()
 
     def on_header_clicked(self, column):
         if column >= len(TABLE_COLUMNS) or not TABLE_COLUMNS[column]["sortable"]:
             return
 
-        if self._active_sort_column == column:
-            if self._active_sort_order == Qt.SortOrder.AscendingOrder:
-                self._active_sort_order = Qt.SortOrder.DescendingOrder
-            else:
-                self._active_sort_order = Qt.SortOrder.AscendingOrder
-        else:
-            self._active_sort_column = column
-            self._active_sort_order = Qt.SortOrder.AscendingOrder
+        modifiers = QApplication.keyboardModifiers()
+        is_multi = bool(modifiers & (Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.ControlModifier))
 
+        if is_multi:
+            # Мульти-сортировка с зажатым Shift или Ctrl
+            existing_idx = None
+            for i, (col, order) in enumerate(self._sort_columns):
+                if col == column:
+                    existing_idx = i
+                    break
+
+            if existing_idx is not None:
+                cur_col, cur_order = self._sort_columns[existing_idx]
+                if cur_order == Qt.SortOrder.AscendingOrder:
+                    self._sort_columns[existing_idx] = (cur_col, Qt.SortOrder.DescendingOrder)
+                else:
+                    self._sort_columns.pop(existing_idx)
+                    if not self._sort_columns:
+                        self._sort_columns = list(DEFAULT_SORT_COLUMNS)
+            else:
+                self._sort_columns.append((column, Qt.SortOrder.AscendingOrder))
+        else:
+            # Одиночный клик без модификаторов
+            if self._sort_columns and self._sort_columns[0][0] == column:
+                cur_order = self._sort_columns[0][1]
+                if cur_order == Qt.SortOrder.AscendingOrder:
+                    self._sort_columns[0] = (column, Qt.SortOrder.DescendingOrder)
+                else:
+                    self._sort_columns = list(DEFAULT_SORT_COLUMNS)
+            else:
+                if column != 0:
+                    self._sort_columns = [(column, Qt.SortOrder.AscendingOrder), (0, Qt.SortOrder.AscendingOrder)]
+                else:
+                    self._sort_columns = [(0, Qt.SortOrder.AscendingOrder)]
+
+        self._sync_legacy_sort_attrs()
         self._update_header_sort_state()
         self.display_equipment(self.equipment_list)
 
@@ -439,8 +528,8 @@ class MainWindow(QMainWindow):
         self.ws_combo.setCurrentIndex(0)
         self.num_input.clear()
         self.name_input.clear()
-        self._active_sort_column = None
-        self._active_sort_order = Qt.SortOrder.AscendingOrder
+        self._sort_columns = list(DEFAULT_SORT_COLUMNS)
+        self._sync_legacy_sort_attrs()
         self._update_header_sort_state()
         self.on_search()
 
@@ -454,9 +543,27 @@ class MainWindow(QMainWindow):
 
     def open_equipment_folder(self, eq_data):
         found, path, msg = self.folder_router.resolve_equipment_folder(eq_data)
-        if path:
+        if found:
             self.folder_router.open_folder_in_explorer(path)
             self.update_status_bar(f"Папка открыта в проводнике: {path}")
+        else:
+            from ui.folder_selection_helper import handle_missing_equipment_folder
+
+            def on_updated(new_rel_path, selected_full_path):
+                self.update_status_bar(f"Путь к папке станка обновлен в БД: {new_rel_path}")
+                for item in self.equipment_list:
+                    if item.get('id') == eq_data.get('id'):
+                        item['folder_path'] = new_rel_path
+                        item['sub_folder'] = new_rel_path
+                        break
+
+            handle_missing_equipment_folder(
+                parent=self,
+                eq_data=eq_data,
+                db_manager=self.db_manager,
+                folder_router=self.folder_router,
+                on_updated_callback=on_updated
+            )
 
     def open_equipment_card(self, eq_data):
         dialog = DetailCardDialog(eq_data, self.db_manager, self.folder_router, self)

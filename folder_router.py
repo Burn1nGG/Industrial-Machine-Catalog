@@ -86,6 +86,76 @@ class FolderRouter:
         self._cached_desc = desc
         return self._cached_base_path, self._cached_desc
 
+    def get_base_network_archive_dir(self, ws_name=None):
+        """
+        Возвращает стартовую папку для диалога выбора (базовая папка New Archive).
+        Если подпапка цеха существует, возвращает её, иначе базовую папку New Archive.
+        """
+        base_path, _ = self.get_base_archive_path()
+        norm_base = os.path.normpath(base_path)
+
+        base_parts = [p for p in norm_base.split(os.sep) if p]
+        if base_parts and base_parts[-1].lower() == "new archive":
+            archive_base = norm_base
+        else:
+            archive_base = os.path.normpath(os.path.join(norm_base, "New Archive"))
+
+        # Проверяем наличие папки конкретного цеха
+        if ws_name:
+            ws_candidate = os.path.normpath(os.path.join(archive_base, str(ws_name).strip()))
+            try:
+                if os.path.exists(ws_candidate):
+                    return ws_candidate
+            except Exception:
+                pass
+
+        try:
+            if os.path.exists(archive_base):
+                return archive_base
+            if os.path.exists(norm_base):
+                return norm_base
+        except Exception:
+            pass
+
+        return archive_base
+
+    def convert_to_relative_folder_path(self, full_path):
+        """
+        Преобразует абсолютный или сетевой путь, выбранный пользователем в проводнике,
+        в относительный формат, хранящийся в PostgreSQL: New Archive\\Цех XX\\Папка_станка.
+        """
+        if not full_path:
+            return ""
+
+        clean_path = str(full_path).strip().replace('/', '\\')
+        norm_full = os.path.normpath(clean_path)
+        parts = [p for p in norm_full.split('\\') if p]
+
+        # 1. Если в пути присутствует 'New Archive' (без учета регистра)
+        for i, part in enumerate(parts):
+            if part.strip().lower() == "new archive":
+                return "\\".join(parts[i:])
+
+        # 2. Если путь на смонтированном диске сразу начинается с цеха (например, S:\Цех 06\...)
+        if len(parts) >= 2 and parts[0].endswith(':') and parts[1].lower().startswith('цех'):
+            return os.path.join('New Archive', *parts[1:])
+
+        # 3. Попытка взять относительный путь от base_archive_path
+        base_path, _ = self.get_base_archive_path()
+        if base_path:
+            norm_base = os.path.normpath(str(base_path).replace('/', '\\'))
+            try:
+                rel = os.path.relpath(norm_full, norm_base)
+                if not rel.startswith('..'):
+                    base_parts = [bp for bp in norm_base.split('\\') if bp]
+                    if base_parts and base_parts[-1].lower() == 'new archive':
+                        return os.path.join('New Archive', rel)
+                    return rel
+            except Exception:
+                pass
+
+        return norm_full
+
     def resolve_equipment_folder(self, equipment_dict, check_exists=True):
         r"""
         Мгновенно формирует путь к папке станка без алгоритмического поиска и сканирования.

@@ -50,6 +50,12 @@ class AuthManager(QObject):
         """Права администратора."""
         return self.role == self.ROLE_ADMIN
 
+    def get_current_user_id(self) -> int:
+        """Возвращает ID текущего авторизованного пользователя или 1 (системный/дефолтный пользователь)."""
+        if self.current_user and isinstance(self.current_user, dict):
+            return self.current_user.get('id', 1)
+        return 1
+
     def get_display_name(self) -> str:
         if not self.current_user:
             return "Только чтение"

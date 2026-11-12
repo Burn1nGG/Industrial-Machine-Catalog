@@ -578,9 +578,9 @@ class DetailCardDialog(QDialog):
             "ID",
             "Начало работ",
             "Окончание работ",
-            "Тип работы / Категория",
-            "Выполненные работы",
-            "Неисправность / Примечания"
+            "Неисправность / Задача",
+            "Выполненные работы / Результат",
+            "Примечание"
         ])
         self.maint_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.maint_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
@@ -591,7 +591,7 @@ class DetailCardDialog(QDialog):
         m_hdr = self.maint_table.horizontalHeader()
         m_hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         m_hdr.setMinimumSectionSize(50)
-        m_hdr.setStretchLastSection(False)
+        m_hdr.setStretchLastSection(True)
         m_hdr.setHighlightSections(True)
         
         self.maint_table.setColumnWidth(0, 55)
@@ -635,16 +635,16 @@ class DetailCardDialog(QDialog):
         maint_detail_hdr.addWidget(self.btn_delete_maint)
         detail_layout.addLayout(maint_detail_hdr)
 
-        # Fields row: Work Type, Start Date, End Date
+        # Fields row: Issue/task, Start Date, End Date
         fields_row = QHBoxLayout()
         fields_row.setSpacing(12)
 
         type_box = QVBoxLayout()
         type_box.setSpacing(3)
-        type_lbl = QLabel("Тип работы / Категория:")
+        type_lbl = QLabel("Неисправность / Задача:")
         type_lbl.setStyleSheet("font-size: 12px; font-weight: 600; color: #CBD5E1;")
         self.maint_type_input = QLineEdit()
-        self.maint_type_input.setPlaceholderText("Например: Анализ ПО / Плановое ТО / Ремонт")
+        self.maint_type_input.setPlaceholderText("Опишите неисправность или задачу")
         self.maint_type_input.setMinimumHeight(30)
         type_box.addWidget(type_lbl)
         type_box.addWidget(self.maint_type_input)
@@ -677,15 +677,15 @@ class DetailCardDialog(QDialog):
         text_boxes_layout = QHBoxLayout()
         text_boxes_layout.setSpacing(10)
 
-        # Left box: Notes / Issue description (Editable)
+        # Left box: Additional note (Editable)
         notes_box = QVBoxLayout()
         notes_box.setSpacing(4)
-        notes_lbl = QLabel("⚠️ Неисправность / Исходная задача (notes):")
+        notes_lbl = QLabel("📝 Примечание:")
         notes_lbl.setStyleSheet("font-weight: 600; font-size: 12px; color: #FBBF24;")
         self.maint_notes_view = QTextEdit()
         self.maint_notes_view.setObjectName("MaintDetailText")
         self.maint_notes_view.setReadOnly(False)
-        self.maint_notes_view.setPlaceholderText("Введите описание неисправности, ошибки, отсутствующих компонентов или исходную задачу...")
+        self.maint_notes_view.setPlaceholderText("Дополнительные примечания")
         self.maint_notes_view.setMinimumHeight(105)
         notes_box.addWidget(notes_lbl)
         notes_box.addWidget(self.maint_notes_view)
@@ -693,7 +693,7 @@ class DetailCardDialog(QDialog):
         # Right box: Work performed / Result (Editable)
         work_box = QVBoxLayout()
         work_box.setSpacing(4)
-        work_lbl = QLabel("⚙️ Выполненные работы / Результат (work_performed):")
+        work_lbl = QLabel("⚙️ Выполненные работы / Результат:")
         work_lbl.setStyleSheet("font-weight: 600; font-size: 12px; color: #34D399;")
         self.maint_work_view = QTextEdit()
         self.maint_work_view.setObjectName("MaintDetailText")
@@ -1011,7 +1011,7 @@ class DetailCardDialog(QDialog):
 
             start_d = self._format_date(rec.get('start_date'))
             end_d = self._format_date(rec.get('end_date'))
-            w_type = str(rec.get('work_type') or '—')
+            issue_task = str(rec.get('issue_task', rec.get('work_type')) or '—')
             w_perf = str(rec.get('work_performed') or '').replace('\n', ' ')
             notes = str(rec.get('notes') or '').replace('\n', ' ')
 
@@ -1021,7 +1021,7 @@ class DetailCardDialog(QDialog):
             item_start.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             item_end = QTableWidgetItem(end_d)
             item_end.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            item_type = QTableWidgetItem(w_type)
+            item_type = QTableWidgetItem(issue_task)
             item_perf = QTableWidgetItem(w_perf)
             item_notes = QTableWidgetItem(notes)
 
@@ -1052,12 +1052,12 @@ class DetailCardDialog(QDialog):
         if 0 <= row_idx < len(self.maintenance_records):
             rec = self.maintenance_records[row_idx]
             self.current_maint_id = rec.get('id')
-            w_type = rec.get('work_type', '')
+            issue_task = rec.get('issue_task', rec.get('work_type', ''))
             start_d = self._format_date(rec.get('start_date'))
             end_d = self._format_date(rec.get('end_date'))
 
             self.maint_detail_title.setText(f"Редактирование записи #{self.current_maint_id}")
-            self.maint_type_input.setText(w_type if w_type != '—' else '')
+            self.maint_type_input.setText(issue_task if issue_task != '—' else '')
             self.maint_start_input.setText(start_d if start_d != '—' else '')
             self.maint_end_input.setText(end_d if end_d != '—' else '')
             self.maint_notes_view.setPlainText(rec.get('notes') or '')
@@ -1104,7 +1104,7 @@ class DetailCardDialog(QDialog):
         maint_data = {
             'id': self.current_maint_id,
             'machine_id': self.eq_data.get('id'),
-            'work_type': w_type,
+            'issue_task': w_type,
             'start_date': s_date if s_date and s_date != '—' else None,
             'end_date': e_date if e_date and e_date != '—' else None,
             'notes': notes,

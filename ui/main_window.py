@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QComboBox, QPushButton, QTableWidget, QTableWidgetItem,
     QHeaderView, QFrame, QMessageBox, QStatusBar
 )
-from PySide6.QtCore import Qt, QSize
+from PySide6.QtCore import Qt, QSize, QTimer, QRunnable, QThreadPool, QObject, Signal
 from PySide6.QtGui import QFont
 
 from db_manager import DatabaseManager
@@ -17,6 +17,57 @@ from ui.detail_card_dialog import DetailCardDialog
 from ui.all_maintenance_dialog import AllMaintenanceDialog
 from ui.login_dialog import LoginDialog
 from ui.styles import STYLESHEET
+from excel_sync_manager import (
+    import_manual_maintenance_from_excel,
+    retry_failed_sync,
+    sync_maintenance_to_excel,
+)
+
+
+class _ExcelSyncSignals(QObject):
+    finished = Signal(object, bool, object)
+
+
+class _ExcelSyncTask(QRunnable):
+    def __init__(self, db_manager, folder_router, retry, notify_user, import_manual=False):
+        super().__init__()
+        self.setAutoDelete(False)
+        self.db_manager = db_manager
+        self.folder_router = folder_router
+        self.retry = retry
+        self.notify_user = notify_user
+        self.import_manual = import_manual
+        self.signals = _ExcelSyncSignals()
+
+    def run(self):
+        try:
+            import_count = 0
+            import_warnings = []
+            if self.import_manual:
+                imported, import_count, import_warnings, import_message = import_manual_maintenance_from_excel(
+                    self.db_manager,
+                    folder_router=self.folder_router,
+                )
+                if not imported:
+                    status = "locked" if "заблокирован" in import_message.casefold() or "недоступен" in import_message.casefold() else "error"
+                    if import_warnings:
+                        import_message += "\n\nНе импортировано:\n" + "\n".join(import_warnings)
+                    self.signals.finished.emit((False, 0, status, import_message), self.notify_user, self)
+                    return
+
+            sync_func = retry_failed_sync if self.retry else sync_maintenance_to_excel
+            result = sync_func(self.db_manager, folder_router=self.folder_router)
+            if self.import_manual:
+                success, count, status, message = result
+                message = f"Импортировано новых записей: {import_count}. {message}"
+                if import_warnings:
+                    message += "\n\nНе импортировано:\n" + "\n".join(import_warnings)
+                    if success:
+                        status = "warning"
+                result = (success, count, status, message)
+        except Exception as exc:
+            result = (False, 0, "error", f"Ошибка фоновой синхронизации с Excel: {exc}")
+        self.signals.finished.emit(result, self.notify_user, self)
 
 TABLE_COLUMNS = [
     {"title": "Инв. №", "width": 80, "sortable": True},
@@ -46,6 +97,9 @@ class MainWindow(QMainWindow):
         # Core Modules
         self.db_manager = DatabaseManager()
         self.folder_router = FolderRouter(self.db_manager.config.get("storage"))
+        self._excel_sync_pool = QThreadPool(self)
+        self._excel_sync_pool.setMaxThreadCount(1)
+        self._excel_sync_tasks = []
 
         self.equipment_list = []
         self._sort_columns = list(DEFAULT_SORT_COLUMNS)
@@ -57,6 +111,7 @@ class MainWindow(QMainWindow):
         self.init_ui()
         self.load_workshops()
         self.on_search() # Начальный поиск при запуске
+        QTimer.singleShot(0, self.retry_excel_sync)
 
     def init_ui(self):
         central_widget = QWidget()
@@ -96,6 +151,14 @@ class MainWindow(QMainWindow):
         self.btn_all_maint.setToolTip("Открыть сводный журнал обслуживания и неисправностей всего оборудования")
         self.btn_all_maint.clicked.connect(self.open_all_maintenance_dialog)
         header_layout.addWidget(self.btn_all_maint)
+
+        self.btn_excel_sync = QPushButton("🔄 Синхронизация")
+        self.btn_excel_sync.setObjectName("CardButton")
+        self.btn_excel_sync.setFixedHeight(28)
+        self.btn_excel_sync.setStyleSheet("font-size: 12px; padding: 4px 12px;")
+        self.btn_excel_sync.setToolTip("Выгрузить несинхронизированные записи из PostgreSQL в Excel")
+        self.btn_excel_sync.clicked.connect(self.on_excel_sync_clicked)
+        header_layout.addWidget(self.btn_excel_sync)
 
         # DB Settings Button
         self.btn_settings = QPushButton("⚙ Настройки")
@@ -618,6 +681,41 @@ class MainWindow(QMainWindow):
         dialog.setWindowState(Qt.WindowState.WindowMaximized)
         dialog.exec()
         self.on_search()
+
+    def on_excel_sync_clicked(self):
+        auth = getattr(self.db_manager, "auth_manager", None)
+        can_import = bool(auth and auth.can_edit())
+        if not can_import:
+            QMessageBox.warning(
+                self,
+                "Импорт из Excel",
+                "Импорт новых строк доступен только пользователям с правами редактора или администратора. "
+                "Выполняется только выгрузка из PostgreSQL.",
+            )
+        self.start_excel_sync(retry=True, notify_user=True, import_manual=can_import)
+
+    def retry_excel_sync(self):
+        """Автоматически повторяет выгрузку незавершенных изменений при запуске."""
+        self.start_excel_sync(retry=True, notify_user=False)
+
+    def start_excel_sync(self, retry=False, notify_user=False, import_manual=False):
+        task = _ExcelSyncTask(self.db_manager, self.folder_router, retry, notify_user, import_manual)
+        task.signals.finished.connect(self._on_excel_sync_finished)
+        self._excel_sync_tasks.append(task)
+        self._excel_sync_pool.start(task)
+
+    def _on_excel_sync_finished(self, result, notify_user, task):
+        if task in self._excel_sync_tasks:
+            self._excel_sync_tasks.remove(task)
+
+        success, count, status_code, message = result
+        self.status_bar.showMessage(message, 15000)
+        if notify_user and status_code == "locked":
+            QMessageBox.information(self, "Синхронизация Excel", message)
+        elif notify_user and status_code == "warning":
+            QMessageBox.warning(self, "Импорт из Excel завершен с предупреждениями", message)
+        elif notify_user and not success:
+            QMessageBox.warning(self, "Ошибка синхронизации Excel", message)
 
     def update_status_bar(self, message):
         base_path, storage_desc = self.folder_router.get_base_archive_path()

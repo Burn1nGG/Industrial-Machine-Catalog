@@ -422,7 +422,7 @@ class DatabaseManager:
             return []
 
     def get_machine_maintenance(self, machine_id):
-        """Возвращает историю обслуживания и неисправностей оборудования."""
+        """Возвращает историю обслуживания и неисправностей оборудования (только не удаленные записи)."""
         if not machine_id:
             return []
         try:
@@ -444,14 +444,18 @@ class DatabaseManager:
                 SELECT
                     id,
                     machine_id,
-                    work_type,
+                    issue_task,
+                    issue_task AS work_type,
                     created_at,
                     start_date,
                     end_date,
                     work_performed,
-                    notes
+                    notes,
+                    synced_with_excel,
+                    updated_by_user_id,
+                    is_deleted
                 FROM equipment.machine_maintenance
-                WHERE machine_id = %s
+                WHERE machine_id = %s AND is_deleted = false
                 ORDER BY start_date DESC NULLS LAST, id DESC;
                 """,
                 (m_id,)
@@ -465,7 +469,7 @@ class DatabaseManager:
             return []
 
     def get_all_maintenance(self, inventory_number=None, machine_name=None, workshop_id=None, search_text=None):
-        """Возвращает историю обслуживания и неисправностей всего оборудования с фильтрацией."""
+        """Возвращает историю обслуживания и неисправностей всего оборудования с фильтрацией (is_deleted = false)."""
         try:
             conn = self.get_connection()
             cur = conn.cursor(cursor_factory=RealDictCursor)
@@ -480,12 +484,16 @@ class DatabaseManager:
                 SELECT
                     mm.id,
                     mm.machine_id,
-                    mm.work_type,
+                    mm.issue_task,
+                    mm.issue_task AS work_type,
                     mm.created_at,
                     mm.start_date,
                     mm.end_date,
                     mm.work_performed,
                     mm.notes,
+                    mm.synced_with_excel,
+                    mm.updated_by_user_id,
+                    mm.is_deleted,
                     m.inventory_number,
                     m.machine_name,
                     m.machine_name AS name,
@@ -498,7 +506,7 @@ class DatabaseManager:
                 FROM equipment.machine_maintenance mm
                 JOIN equipment.machines m ON m.id = mm.machine_id
                 LEFT JOIN equipment.workshops w ON w.id = m.workshop_id
-                WHERE 1=1
+                WHERE mm.is_deleted = false
             """
             params = []
 
@@ -518,7 +526,7 @@ class DatabaseManager:
 
             if search_text and search_text.strip():
                 pattern = f"%{search_text.strip()}%"
-                query += " AND (mm.work_performed ILIKE %s OR mm.notes ILIKE %s OR mm.work_type ILIKE %s)"
+                query += " AND (mm.work_performed ILIKE %s OR mm.notes ILIKE %s OR mm.issue_task ILIKE %s)"
                 params.extend([pattern, pattern, pattern])
 
             query += " ORDER BY mm.start_date DESC NULLS LAST, mm.id DESC;"
@@ -587,11 +595,12 @@ class DatabaseManager:
             cur = conn.cursor()
             record_id = maint_data.get('id')
             machine_id = maint_data.get('machine_id')
-            work_type = maint_data.get('work_type') or ''
+            issue_task = maint_data.get('issue_task', maint_data.get('work_type')) or ''
             start_date = maint_data.get('start_date') or None
             end_date = maint_data.get('end_date') or None
             work_performed = maint_data.get('work_performed') or ''
             notes = maint_data.get('notes') or ''
+            user_id = self.auth_manager.get_current_user_id()
 
             # If empty date string, convert to None
             if isinstance(start_date, str) and (not start_date.strip() or start_date.strip() == '—'):
@@ -603,17 +612,25 @@ class DatabaseManager:
                 cur.execute(
                     """
                     UPDATE equipment.machine_maintenance SET
-                        work_type = %s,
-                        start_date = %s,
+                        issue_task = %s,
+                        start_date = COALESCE(%s, start_date),
                         end_date = %s,
                         work_performed = %s,
-                        notes = %s
+                        notes = %s,
+                        updated_by_user_id = %s,
+                        synced_with_excel = false
                     WHERE id = %s
                     RETURNING id;
                     """,
-                    (work_type, start_date, end_date, work_performed, notes, int(record_id))
+                    (issue_task, start_date, end_date, work_performed, notes, user_id, int(record_id))
                 )
-                saved_id = cur.fetchone()[0]
+                result = cur.fetchone()
+                if not result:
+                    conn.rollback()
+                    cur.close()
+                    conn.close()
+                    return False, "Запись обслуживания не найдена.", None
+                saved_id = result[0]
             else:
                 if not machine_id:
                     cur.close()
@@ -623,11 +640,12 @@ class DatabaseManager:
                 cur.execute(
                     """
                     INSERT INTO equipment.machine_maintenance (
-                        machine_id, work_type, start_date, end_date, work_performed, notes
-                    ) VALUES (%s, %s, %s, %s, %s, %s)
+                        machine_id, issue_task, start_date, end_date, work_performed, notes,
+                        updated_by_user_id, created_by_user_id, synced_with_excel, is_deleted
+                    ) VALUES (%s, %s, COALESCE(%s, CURRENT_TIMESTAMP), %s, %s, %s, %s, %s, false, false)
                     RETURNING id;
                     """,
-                    (int(machine_id), work_type, start_date, end_date, work_performed, notes)
+                    (int(machine_id), issue_task, start_date, end_date, work_performed, notes, user_id, user_id)
                 )
                 saved_id = cur.fetchone()[0]
 
@@ -640,7 +658,7 @@ class DatabaseManager:
             return False, f"Ошибка сохранения записи ТО: {safe_str_err(e)}", None
 
     def delete_machine_maintenance(self, record_id):
-        """Удаляет запись из equipment.machine_maintenance."""
+        """Мягко удаляет запись и ставит ее в очередь на синхронизацию с Excel."""
         if not self.auth_manager.can_delete():
             return False, "Отказано в доступе: требуются права на удаление записей."
         if not record_id:
@@ -648,7 +666,21 @@ class DatabaseManager:
         try:
             conn = self.get_connection()
             cur = conn.cursor()
-            cur.execute("DELETE FROM equipment.machine_maintenance WHERE id = %s;", (int(record_id),))
+            cur.execute(
+                """
+                UPDATE equipment.machine_maintenance
+                SET is_deleted = true,
+                    synced_with_excel = false,
+                    updated_by_user_id = %s
+                WHERE id = %s AND is_deleted = false;
+                """,
+                (self.auth_manager.get_current_user_id(), int(record_id)),
+            )
+            if cur.rowcount == 0:
+                conn.rollback()
+                cur.close()
+                conn.close()
+                return False, "Запись не найдена или уже удалена."
             conn.commit()
             cur.close()
             conn.close()

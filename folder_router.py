@@ -119,6 +119,14 @@ class FolderRouter:
 
         return archive_base
 
+    def get_excel_journal_path(self):
+        r"""
+        Возвращает сетевой путь к файлу 'Журнал работ для программы.xlsx'.
+        По умолчанию: \\Synology_DS423\Share_folder\New Archive\Журнал работ для программы.xlsx.
+        """
+        base_dir = self.get_base_network_archive_dir()
+        return os.path.normpath(os.path.join(base_dir, "Журнал работ для программы.xlsx"))
+
     def convert_to_relative_folder_path(self, full_path):
         """
         Преобразует абсолютный или сетевой путь, выбранный пользователем в проводнике,

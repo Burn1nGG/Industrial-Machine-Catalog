@@ -2,6 +2,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
@@ -172,6 +173,53 @@ class SchemaCompatibilityTests(unittest.TestCase):
         db = DatabaseManager()
         ok, msg = db.delete_machine_maintenance(None)
         self.assertFalse(ok)
+
+    def test_save_maintenance_uses_current_schema_and_queues_excel_sync(self):
+        db = DatabaseManager()
+        db.auth_manager.current_user = {'id': 42, 'role': 'editor'}
+        conn = MagicMock()
+        cur = MagicMock()
+        cur.fetchone.return_value = (17,)
+        conn.cursor.return_value = cur
+
+        with patch.object(db, 'get_connection', return_value=conn):
+            ok, _, saved_id = db.save_machine_maintenance({
+                'id': 17,
+                'machine_id': 3,
+                'work_type': 'Ремонт',
+                'start_date': '2026-11-12',
+                'work_performed': 'Замена узла',
+            })
+
+        query, params = cur.execute.call_args.args
+        self.assertTrue(ok)
+        self.assertEqual(saved_id, 17)
+        self.assertIn('issue_task = %s', query)
+        self.assertNotIn('work_type =', query)
+        self.assertIn('updated_by_user_id = %s', query)
+        self.assertIn('synced_with_excel = false', query)
+        self.assertEqual(params[0], 'Ремонт')
+        self.assertEqual(params[-2:], (42, 17))
+        conn.commit.assert_called_once()
+
+    def test_delete_maintenance_is_soft_and_queues_excel_sync(self):
+        db = DatabaseManager()
+        db.auth_manager.current_user = {'id': 42, 'role': 'editor'}
+        conn = MagicMock()
+        cur = MagicMock()
+        cur.rowcount = 1
+        conn.cursor.return_value = cur
+
+        with patch.object(db, 'get_connection', return_value=conn):
+            ok, _ = db.delete_machine_maintenance(17)
+
+        query, params = cur.execute.call_args.args
+        self.assertTrue(ok)
+        self.assertIn('SET is_deleted = true', query)
+        self.assertIn('synced_with_excel = false', query)
+        self.assertNotIn('DELETE FROM', query)
+        self.assertEqual(params, (42, 17))
+        conn.commit.assert_called_once()
 
 
 if __name__ == '__main__':

@@ -99,6 +99,22 @@ class TestPhotoAndDetailCard(unittest.TestCase):
         dlg = DetailCardDialog(eq, self.db, self.router)
         # Check that tabs are present
         self.assertEqual(dlg.tabs.count(), 4)
+        maintenance_headers = [
+            dlg.maint_table.horizontalHeaderItem(i).text()
+            for i in range(dlg.maint_table.columnCount())
+        ]
+        self.assertEqual(
+            maintenance_headers,
+            [
+                "ID",
+                "Начало работ",
+                "Окончание работ",
+                "Неисправность / Задача",
+                "Выполненные работы / Результат",
+                "Примечание",
+            ],
+        )
+        self.assertTrue(dlg.maint_table.horizontalHeader().stretchLastSection())
         # Tab 1 must contain photo widgets
         self.assertTrue(hasattr(dlg, 'photo_stack'))
         self.assertTrue(hasattr(dlg, 'photo_img_lbl'))

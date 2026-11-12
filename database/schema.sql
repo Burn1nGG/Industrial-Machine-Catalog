@@ -100,17 +100,27 @@ CREATE TABLE IF NOT EXISTS equipment.machine_maintenance (
 
     machine_id BIGINT NOT NULL,
 
-    work_type VARCHAR(200),
+    issue_task TEXT,
 
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-    start_date TIMESTAMP WITH TIME ZONE,
+    start_date TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-    end_date TIMESTAMP WITHOUT TIME ZONE,
+    end_date TIMESTAMP WITH TIME ZONE,
 
     work_performed TEXT,
 
     notes TEXT,
+
+    updated_by_user_id BIGINT DEFAULT 1,
+
+    synced_with_excel BOOLEAN NOT NULL DEFAULT FALSE,
+
+    is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    created_by_user_id BIGINT,
 
     CONSTRAINT fk_machine_maintenance_machine
         FOREIGN KEY (machine_id)
@@ -149,6 +159,11 @@ CREATE INDEX IF NOT EXISTS idx_machines_inventory_number_trgm
 -- Составной индекс для быстрой выборки истории обслуживания оборудования
 CREATE INDEX IF NOT EXISTS idx_machine_maintenance_machine_date
     ON equipment.machine_maintenance (machine_id, start_date DESC NULLS LAST, id DESC);
+
+-- Очередь для односторонней репликации PostgreSQL -> Excel.
+CREATE INDEX IF NOT EXISTS idx_machine_maintenance_unsynced
+    ON equipment.machine_maintenance (id)
+    WHERE synced_with_excel = FALSE;
 
 
 -- ============================================================

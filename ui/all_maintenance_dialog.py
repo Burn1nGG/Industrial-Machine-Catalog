@@ -24,9 +24,9 @@ MAINT_TABLE_COLUMNS = [
     {"title": "Цех", "width": 85, "sortable": True},
     {"title": "Начало", "width": 95, "sortable": True},
     {"title": "Окончание", "width": 95, "sortable": True},
-    {"title": "Тип / Категория", "width": 160, "sortable": True},
-    {"title": "Выполненные работы", "width": 320, "sortable": False},
-    {"title": "Неисправность / Примечания", "width": 320, "sortable": False},
+    {"title": "Неисправность / Задача", "width": 240, "sortable": True},
+    {"title": "Выполненные работы / Результат", "width": 320, "sortable": False},
+    {"title": "Примечание", "width": 260, "sortable": False},
     {"title": "Действия", "width": 140, "sortable": False, "fixed": True},
 ]
 
@@ -209,7 +209,7 @@ class AllMaintenanceDialog(QDialog):
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setMinimumSectionSize(50)
-        header.setStretchLastSection(False)
+        header.setStretchLastSection(True)
         header.setHighlightSections(True)
         header.setDefaultSectionSize(100)
 
@@ -279,11 +279,11 @@ class AllMaintenanceDialog(QDialog):
         detail_hdr.addWidget(self.btn_delete_record)
         detail_layout.addLayout(detail_hdr)
 
-        # Fields row: Type, Start, End in one compact row
+        # Fields row: Issue/task, Start, End in one compact row
         f_row = QHBoxLayout()
         f_row.setSpacing(8)
 
-        type_lbl = QLabel("Тип:")
+        type_lbl = QLabel("Неисправность / Задача:")
         type_lbl.setStyleSheet("font-size: 11px; font-weight: 600; color: #CBD5E1;")
         self.detail_type_input = QLineEdit()
         self.detail_type_input.setFixedHeight(24)
@@ -315,7 +315,7 @@ class AllMaintenanceDialog(QDialog):
 
         notes_box = QVBoxLayout()
         notes_box.setSpacing(1)
-        notes_lbl = QLabel("⚠️ Неисправность / Задача:")
+        notes_lbl = QLabel("📝 Примечание:")
         notes_lbl.setStyleSheet("font-weight: 600; font-size: 10px; color: #FBBF24;")
         self.detail_notes_view = QTextEdit()
         self.detail_notes_view.setObjectName("MaintDetailText")
@@ -453,7 +453,7 @@ class AllMaintenanceDialog(QDialog):
         if column == 5:
             return self._natural_sort_key(self._format_date(rec.get('end_date')))
         if column == 6:
-            return self._natural_sort_key(rec.get('work_type'))
+            return self._natural_sort_key(rec.get('issue_task', rec.get('work_type')))
         return self._natural_sort_key("")
 
     def _sort_records(self, records, column):
@@ -518,7 +518,7 @@ class AllMaintenanceDialog(QDialog):
             w_name = str(rec.get('workshop_name') or '—')
             s_date = self._format_date(rec.get('start_date'))
             e_date = self._format_date(rec.get('end_date'))
-            w_type = str(rec.get('work_type') or '—')
+            issue_task = str(rec.get('issue_task', rec.get('work_type')) or '—')
             w_perf = str(rec.get('work_performed') or '').replace('\n', ' ')
             notes = str(rec.get('notes') or '').replace('\n', ' ')
 
@@ -537,7 +537,7 @@ class AllMaintenanceDialog(QDialog):
             item_end = QTableWidgetItem(e_date)
             item_end.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 
-            item_type = QTableWidgetItem(w_type)
+            item_type = QTableWidgetItem(issue_task)
             item_perf = QTableWidgetItem(w_perf)
             item_notes = QTableWidgetItem(notes)
 
@@ -602,7 +602,7 @@ class AllMaintenanceDialog(QDialog):
         inv = rec.get('inventory_number') or '—'
 
         self.detail_title.setText(f"Запись ТО #{rec_id} — {m_name} (Инв. № {inv})")
-        self.detail_type_input.setText(str(rec.get('work_type') or ''))
+        self.detail_type_input.setText(str(rec.get('issue_task', rec.get('work_type')) or ''))
         self.detail_start_input.setText(self._format_date(rec.get('start_date')).replace('—', ''))
         self.detail_end_input.setText(self._format_date(rec.get('end_date')).replace('—', ''))
         self.detail_notes_view.setPlainText(str(rec.get('notes') or ''))
@@ -687,6 +687,14 @@ class AllMaintenanceDialog(QDialog):
             self.open_machine_folder(self.current_record)
 
     # ---------------- ACTIONS: SAVE & DELETE ----------------
+    def _queue_excel_sync(self):
+        parent = self.parentWidget()
+        while parent is not None:
+            if hasattr(parent, "start_excel_sync"):
+                parent.start_excel_sync(retry=True, notify_user=True)
+                return
+            parent = parent.parentWidget()
+
     def on_save_detail(self):
         auth = getattr(self.db_manager, 'auth_manager', None)
         if auth and not auth.can_edit():
@@ -705,7 +713,7 @@ class AllMaintenanceDialog(QDialog):
         maint_data = {
             'id': self.current_record.get('id'),
             'machine_id': self.current_record.get('machine_id'),
-            'work_type': w_type,
+            'issue_task': w_type,
             'start_date': s_date if s_date and s_date != '—' else None,
             'end_date': e_date if e_date and e_date != '—' else None,
             'notes': notes,
@@ -714,6 +722,7 @@ class AllMaintenanceDialog(QDialog):
 
         success, msg, saved_id = self.db_manager.save_machine_maintenance(maint_data)
         if success:
+            self._queue_excel_sync()
             QMessageBox.information(self, "Успешно", "Запись ТО успешно сохранена в базе данных!")
             self.on_search()
         else:
@@ -738,6 +747,7 @@ class AllMaintenanceDialog(QDialog):
         if reply == QMessageBox.StandardButton.Yes:
             success, msg = self.db_manager.delete_machine_maintenance(rec_id)
             if success:
+                self._queue_excel_sync()
                 QMessageBox.information(self, "Удалено", msg)
                 self.on_search()
             else:
@@ -770,9 +780,9 @@ class AllMaintenanceDialog(QDialog):
                     "Цех",
                     "Дата начала",
                     "Дата окончания",
-                    "Тип работы / Категория",
-                    "Выполненные работы",
-                    "Неисправность / Примечания"
+                    "Неисправность / Задача",
+                    "Выполненные работы / Результат",
+                    "Примечание"
                 ])
 
                 for rec in self._sort_records(self.all_records, self._active_sort_column):
@@ -783,7 +793,7 @@ class AllMaintenanceDialog(QDialog):
                         rec.get('workshop_name') or '',
                         self._format_date(rec.get('start_date')),
                         self._format_date(rec.get('end_date')),
-                        rec.get('work_type', ''),
+                        rec.get('issue_task', rec.get('work_type', '')),
                         rec.get('work_performed', ''),
                         rec.get('notes', '')
                     ])

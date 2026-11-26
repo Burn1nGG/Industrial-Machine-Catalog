@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt
 from database.init_db import init_database
+from ui.dialog_utils import ask_yes_cancel
 
 class DBSettingsDialog(QDialog):
     def __init__(self, db_manager, folder_router, parent=None):
@@ -156,13 +157,11 @@ class DBSettingsDialog(QDialog):
 
     def on_init_database(self):
         cfg = self.get_form_config()
-        reply = QMessageBox.question(
+        if ask_yes_cancel(
             self,
             "Инициализация базы данных",
-            "Вы уверены, что хотите выполнить SQL-скрипт инициализации таблиц и тестовых данных?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-        )
-        if reply == QMessageBox.StandardButton.Yes:
+            "Вы уверены, что хотите выполнить SQL-скрипт инициализации таблиц и тестовых данных?"
+        ):
             success, msg = init_database(cfg["db"])
             if success:
                 QMessageBox.information(self, "Успех", msg)

@@ -15,6 +15,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 
 from ui.detail_card_dialog import DetailCardDialog
+from ui.dialog_utils import ask_yes_cancel
 
 
 MAINT_TABLE_COLUMNS = [
@@ -655,7 +656,6 @@ class AllMaintenanceDialog(QDialog):
             return
 
         dialog = DetailCardDialog(machine_data, self.db_manager, self.folder_router, self)
-        dialog.setWindowState(Qt.WindowState.WindowMaximized)
         if dialog.exec() == DetailCardDialog.DialogCode.Accepted:
             # Refresh logs in case maintenance was edited/added in card
             self.on_search()
@@ -738,13 +738,11 @@ class AllMaintenanceDialog(QDialog):
             return
 
         rec_id = self.current_record.get('id')
-        reply = QMessageBox.question(
+        if ask_yes_cancel(
             self,
             "Подтверждение удаления",
-            f"Вы уверены, что хотите удалить запись ТО #{rec_id}?\nЭто действие нельзя отменить.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-        )
-        if reply == QMessageBox.StandardButton.Yes:
+            f"Вы уверены, что хотите удалить запись ТО #{rec_id}?\nЭто действие нельзя отменить."
+        ):
             success, msg = self.db_manager.delete_machine_maintenance(rec_id)
             if success:
                 self._queue_excel_sync()

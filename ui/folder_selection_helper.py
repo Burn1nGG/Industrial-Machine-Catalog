@@ -6,6 +6,8 @@ and automatically update equipment.machines.folder_path in PostgreSQL.
 import os
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
+from ui.dialog_utils import ask_yes_cancel
+
 
 def handle_missing_equipment_folder(parent, eq_data, db_manager, folder_router, on_updated_callback=None) -> bool:
     """
@@ -30,17 +32,15 @@ def handle_missing_equipment_folder(parent, eq_data, db_manager, folder_router, 
         name_str = eq_data.get('name') or eq_data.get('machine_name') or 'Оборудование'
         old_path = eq_data.get('folder_path') or eq_data.get('sub_folder') or 'не указан'
 
-        reply = QMessageBox.question(
+        if ask_yes_cancel(
             parent,
             "Папка оборудования не найдена",
             f"Папка для станка «{name_str}» ({inv_str}) не найдена по пути из базы данных:\n"
             f"{old_path}\n\n"
             f"Возможно, имя папки было изменено в проводнике.\n"
             f"Для выбора актуальной папки и сохранения нового пути в базе данных требуются права Редактора или Администратора.\n\n"
-            f"Вы хотите войти в систему сейчас?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-        )
-        if reply == QMessageBox.StandardButton.Yes:
+            f"Вы хотите войти в систему сейчас?"
+        ):
             from ui.login_dialog import LoginDialog
             dlg = LoginDialog(auth, parent)
             if dlg.exec() != LoginDialog.DialogCode.Accepted or not auth.can_edit():

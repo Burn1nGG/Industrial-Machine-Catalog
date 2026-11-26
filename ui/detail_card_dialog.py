@@ -14,6 +14,8 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QThread, Signal, QSize
 from PySide6.QtGui import QPixmap, QImage, QCursor
 
+from ui.dialog_utils import ask_yes_cancel
+
 
 class ImageViewerDialog(QDialog):
     """Полноразмерный просмотр фотографии станка с возможностью открытия в Windows Explorer."""
@@ -158,14 +160,10 @@ class DetailCardDialog(QDialog):
             self.setWindowTitle(f"Карточка станка: {inv_num} — {eq_name}")
         self.resize(1150, 780)
         self.setMinimumSize(850, 620)
-        self.setWindowState(Qt.WindowState.WindowMaximized)
         
         self.init_ui()
-        self.start_photo_load()
-
-    def showEvent(self, event):
-        super().showEvent(event)
         self.setWindowState(Qt.WindowState.WindowMaximized)
+        self.start_photo_load()
 
     def init_ui(self):
         main_layout = QVBoxLayout(self)
@@ -329,7 +327,6 @@ class DetailCardDialog(QDialog):
         self.btn_open_eq_folder_for_photo = QPushButton("📁 Открыть папку оборудования")
         self.btn_open_eq_folder_for_photo.setObjectName("FolderButton")
         self.btn_open_eq_folder_for_photo.clicked.connect(self.on_open_folder)
-        self.btn_open_eq_folder_for_photo.setVisible(not self.is_new_equipment)
 
         self.btn_recheck_photo = QPushButton("🔄 Проверить наличие main.jpg")
         self.btn_recheck_photo.setObjectName("PhotoActionButton")
@@ -345,6 +342,7 @@ class DetailCardDialog(QDialog):
         p2_layout.addWidget(self.expected_photo_path_lbl)
         p2_layout.addSpacing(6)
         p2_layout.addLayout(btn_ph_row)
+        self.btn_open_eq_folder_for_photo.setVisible(not self.is_new_equipment)
         p2_layout.addStretch()
         self.photo_stack.addWidget(self.page_placeholder)
 
@@ -445,8 +443,8 @@ class DetailCardDialog(QDialog):
         btn_folder_action.setObjectName("FolderButton")
         btn_folder_action.setStyleSheet("font-size: 13px; padding: 9px;")
         btn_folder_action.clicked.connect(self.on_open_folder)
-        btn_folder_action.setVisible(not self.is_new_equipment)
         specs_card_layout.addWidget(btn_folder_action)
+        btn_folder_action.setVisible(not self.is_new_equipment)
 
         specs_card_layout.addStretch()
         content_row.addWidget(specs_card, 1)
@@ -733,7 +731,6 @@ class DetailCardDialog(QDialog):
         self.btn_quick_folder = QPushButton("📁 Открыть папку в Explorer")
         self.btn_quick_folder.setObjectName("FolderButton")
         self.btn_quick_folder.clicked.connect(self.on_open_folder)
-        self.btn_quick_folder.setVisible(not self.is_new_equipment)
 
         self.btn_save = QPushButton("Добавить станок" if self.is_new_equipment else "Сохранить изменения")
         self.btn_save.setObjectName("SearchButton")
@@ -749,6 +746,7 @@ class DetailCardDialog(QDialog):
         btn_layout.addWidget(self.btn_close)
 
         main_layout.addLayout(btn_layout)
+        self.btn_quick_folder.setVisible(not self.is_new_equipment)
 
         # Check folder path on start
         self.update_folder_status()
@@ -1148,13 +1146,11 @@ class DetailCardDialog(QDialog):
             QMessageBox.warning(self, "Внимание", "Выберите запись для удаления.")
             return
 
-        reply = QMessageBox.question(
+        if ask_yes_cancel(
             self,
             "Подтверждение удаления",
-            f"Вы действительно хотите удалить запись ТО #{self.current_maint_id} из базы данных?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-        )
-        if reply == QMessageBox.StandardButton.Yes:
+            f"Вы действительно хотите удалить запись ТО #{self.current_maint_id} из базы данных?"
+        ):
             success, msg = self.db_manager.delete_machine_maintenance(self.current_maint_id)
             if success:
                 QMessageBox.information(self, "Удалено", msg)

@@ -5,9 +5,25 @@ import unittest
 import os
 import tempfile
 import shutil
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QEvent, QObject
+from PySide6.QtWidgets import QApplication, QPushButton
 from folder_router import FolderRouter
 from ui.detail_card_dialog import DetailCardDialog, ImageViewerDialog
+
+
+class TopLevelButtonShowTracker(QObject):
+    def __init__(self):
+        super().__init__()
+        self.shown_buttons = []
+
+    def eventFilter(self, watched, event):
+        if (
+            event.type() == QEvent.Type.Show
+            and isinstance(watched, QPushButton)
+            and watched.isWindow()
+        ):
+            self.shown_buttons.append(watched)
+        return False
 
 
 class MockDbManager:
@@ -128,6 +144,31 @@ class TestPhotoAndDetailCard(unittest.TestCase):
         # Ensure viewer dialog can be instantiated
         viewer = ImageViewerDialog("test.jpg", "Станок", "1895", self.router, dlg)
         self.assertIsNotNone(viewer)
+
+    def test_existing_equipment_buttons_are_not_shown_as_top_level_windows(self):
+        eq = {
+            "id": 10,
+            "inventory_number": "1895",
+            "name": "Электроэрозионный станок",
+            "workshop_id": 2,
+            "workshop_name": "Цех 02 (ЗСКА)",
+            "sub_folder": "Цех 02/1895_Электроэрозионный станок"
+        }
+        tracker = TopLevelButtonShowTracker()
+        self.app.processEvents()
+        self.app.installEventFilter(tracker)
+        dlg = None
+        try:
+            dlg = DetailCardDialog(eq, self.db, self.router)
+            self.assertEqual(tracker.shown_buttons, [])
+        finally:
+            self.app.removeEventFilter(tracker)
+            if dlg:
+                dlg.close()
+                if dlg._photo_thread:
+                    dlg._photo_thread.wait()
+                dlg.deleteLater()
+                self.app.processEvents()
 
     def test_direct_synology_path_construction(self):
         router = FolderRouter({

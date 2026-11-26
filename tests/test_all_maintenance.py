@@ -172,6 +172,24 @@ class AllMaintenanceTests(unittest.TestCase):
             self.assertEqual(win.btn_all_maint.text(), "🛠 История обслуживания")
             self.assertTrue(hasattr(win, 'open_all_maintenance_dialog'))
 
+    def test_main_window_does_not_open_duplicate_card_from_action_column(self):
+        from ui.main_window import MainWindow
+
+        with patch.object(self.db, 'test_connection', return_value=(True, "OK")), \
+             patch.object(self.db, 'get_workshops', return_value=[]), \
+             patch.object(self.db, 'search_equipment', return_value=[]):
+            win = MainWindow()
+
+        with patch('ui.main_window.DetailCardDialog') as dialog_class:
+            dialog = dialog_class.return_value
+            dialog.exec.side_effect = lambda: win.open_equipment_card({'id': 1}) or -1
+            win.open_equipment_card({'id': 1})
+            self.assertEqual(dialog_class.call_count, 1)
+
+        with patch.object(win, 'open_equipment_card') as open_card:
+            win.on_table_double_clicked(0, 6)
+            open_card.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

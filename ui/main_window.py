@@ -16,6 +16,7 @@ from ui.db_settings_dialog import DBSettingsDialog
 from ui.detail_card_dialog import DetailCardDialog
 from ui.all_maintenance_dialog import AllMaintenanceDialog
 from ui.login_dialog import LoginDialog
+from ui.dialog_utils import ask_yes_cancel
 from ui.styles import STYLESHEET
 from excel_sync_manager import (
     import_manual_maintenance_from_excel,
@@ -100,6 +101,7 @@ class MainWindow(QMainWindow):
         self._excel_sync_pool = QThreadPool(self)
         self._excel_sync_pool.setMaxThreadCount(1)
         self._excel_sync_tasks = []
+        self._opening_equipment_card = False
 
         self.equipment_list = []
         self._sort_columns = list(DEFAULT_SORT_COLUMNS)
@@ -127,14 +129,6 @@ class MainWindow(QMainWindow):
         header_layout.setContentsMargins(10, 4, 10, 4)
         header_layout.setSpacing(8)
 
-        # App Logo & Title (compact single line)
-        title_box = QHBoxLayout()
-        title_box.setSpacing(6)
-        title_lbl = QLabel("🏭 Справочник оборудования")
-        title_lbl.setObjectName("AppTitle")
-        title_box.addWidget(title_lbl)
-
-        header_layout.addLayout(title_box)
         header_layout.addStretch()
 
         # Database connection status pill
@@ -607,6 +601,9 @@ class MainWindow(QMainWindow):
 
 
     def on_table_double_clicked(self, row, column):
+        if column == len(TABLE_COLUMNS) - 1:
+            return
+
         item = self.table.item(row, 0)
         if item:
             eq_data = item.data(Qt.ItemDataRole.UserRole)
@@ -638,11 +635,17 @@ class MainWindow(QMainWindow):
             )
 
     def open_equipment_card(self, eq_data):
-        dialog = DetailCardDialog(eq_data, self.db_manager, self.folder_router, self)
-        dialog.setWindowState(Qt.WindowState.WindowMaximized)
-        if dialog.exec() == DetailCardDialog.DialogCode.Accepted:
-            # Обновить результаты таблицы в случае изменений
-            self.on_search()
+        if self._opening_equipment_card:
+            return
+
+        self._opening_equipment_card = True
+        try:
+            dialog = DetailCardDialog(eq_data, self.db_manager, self.folder_router, self)
+            if dialog.exec() == DetailCardDialog.DialogCode.Accepted:
+                # Обновить результаты таблицы в случае изменений
+                self.on_search()
+        finally:
+            self._opening_equipment_card = False
 
     def add_new_equipment(self):
         auth = getattr(self.db_manager, "auth_manager", None)
@@ -655,7 +658,6 @@ class MainWindow(QMainWindow):
             return
 
         dialog = DetailCardDialog({}, self.db_manager, self.folder_router, self)
-        dialog.setWindowState(Qt.WindowState.WindowMaximized)
         if dialog.exec() == DetailCardDialog.DialogCode.Accepted:
             self.on_search()
 
@@ -667,13 +669,11 @@ class MainWindow(QMainWindow):
 
     def on_auth_clicked(self):
         if self.db_manager.auth_manager.is_authenticated():
-            reply = QMessageBox.question(
+            if ask_yes_cancel(
                 self,
                 "Выход из системы",
-                "Вы уверены, что хотите выйти из учётной записи и перейти в режим только для чтения?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-            )
-            if reply == QMessageBox.StandardButton.Yes:
+                "Вы уверены, что хотите выйти из учётной записи и перейти в режим только для чтения?"
+            ):
                 self.db_manager.auth_manager.logout()
                 self.update_status_bar("Выполнен выход. Включен режим только для чтения.")
         else:

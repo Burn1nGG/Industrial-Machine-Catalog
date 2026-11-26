@@ -160,6 +160,15 @@ class MainWindow(QMainWindow):
         self.btn_excel_sync.clicked.connect(self.on_excel_sync_clicked)
         header_layout.addWidget(self.btn_excel_sync)
 
+        self.btn_add_machine = QPushButton("➕ Добавить станок")
+        self.btn_add_machine.setObjectName("SearchButton")
+        self.btn_add_machine.setFixedHeight(28)
+        self.btn_add_machine.setStyleSheet("font-size: 12px; padding: 4px 12px;")
+        self.btn_add_machine.setToolTip("Создать карточку нового станка (только для администратора)")
+        self.btn_add_machine.clicked.connect(self.add_new_equipment)
+        self.btn_add_machine.setVisible(False)
+        header_layout.addWidget(self.btn_add_machine)
+
         # DB Settings Button
         self.btn_settings = QPushButton("⚙ Настройки")
         self.btn_settings.setObjectName("SettingsButton")
@@ -635,6 +644,21 @@ class MainWindow(QMainWindow):
             # Обновить результаты таблицы в случае изменений
             self.on_search()
 
+    def add_new_equipment(self):
+        auth = getattr(self.db_manager, "auth_manager", None)
+        if not auth or not auth.is_admin():
+            QMessageBox.warning(
+                self,
+                "Доступ ограничен",
+                "Добавлять новый станок может только пользователь с ролью администратора.",
+            )
+            return
+
+        dialog = DetailCardDialog({}, self.db_manager, self.folder_router, self)
+        dialog.setWindowState(Qt.WindowState.WindowMaximized)
+        if dialog.exec() == DetailCardDialog.DialogCode.Accepted:
+            self.on_search()
+
     def open_settings_dialog(self):
         dialog = DBSettingsDialog(self.db_manager, self.folder_router, self)
         if dialog.exec() == DBSettingsDialog.DialogCode.Accepted:
@@ -658,6 +682,9 @@ class MainWindow(QMainWindow):
                 self.update_status_bar(f"Авторизован: {self.db_manager.auth_manager.get_display_name()}")
 
     def on_user_changed(self, user):
+        auth = getattr(self.db_manager, "auth_manager", None)
+        self.btn_add_machine.setVisible(bool(auth and auth.is_admin()))
+
         if user:
             self.auth_status_pill.setText(f"👤 {self.db_manager.auth_manager.get_display_name()}")
             self.auth_status_pill.setObjectName("StatusPillUser")

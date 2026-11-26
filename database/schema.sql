@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS equipment.machines (
 
     commissioning_year INTEGER,
 
+    updated_by_user_id BIGINT,
+
     created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,

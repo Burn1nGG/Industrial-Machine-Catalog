@@ -691,8 +691,11 @@ class DatabaseManager:
 
     def save_equipment(self, eq_data):
         """Сохраняет изменения в machines и computer_specs без блокировки интерфейса."""
-        if not self.auth_manager.can_edit():
+        auth = getattr(self, "auth_manager", None)
+        if not auth or not auth.can_edit():
             return False, "Отказано в доступе: требуются права редактора или администратора."
+        if not eq_data.get('id') and not auth.is_admin():
+            return False, "Добавлять новые станки может только администратор."
         try:
             conn = self.get_connection()
             cur = conn.cursor()
@@ -712,6 +715,7 @@ class DatabaseManager:
             status = eq_data.get('status') or 'В работе'
             commissioning_year = eq_data.get('year_built') or eq_data.get('commissioning_year')
             workshop_id = eq_data.get('workshop_id')
+            user_id = auth.get_current_user_id()
 
             if machine_id:
                 cur.execute(
@@ -724,20 +728,28 @@ class DatabaseManager:
                         controller = %s,
                         status = %s,
                         commissioning_year = %s,
-                        updated_at = CURRENT_TIMESTAMP
+                        updated_at = CURRENT_TIMESTAMP,
+                        updated_by_user_id = %s
                     WHERE id = %s
                     """,
-                    (workshop_id, inventory_value, machine_name, folder_path, controller, status, commissioning_year, machine_id)
+                    (
+                        workshop_id, inventory_value, machine_name, folder_path, controller,
+                        status, commissioning_year, user_id, machine_id
+                    )
                 )
             else:
                 cur.execute(
                     """
                     INSERT INTO equipment.machines (
-                        workshop_id, inventory_number, machine_name, folder_path, controller, status, commissioning_year
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                        workshop_id, inventory_number, machine_name, folder_path, controller, status,
+                        commissioning_year, updated_by_user_id
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING id
                     """,
-                    (workshop_id, inventory_value, machine_name, folder_path, controller, status, commissioning_year)
+                    (
+                        workshop_id, inventory_value, machine_name, folder_path, controller,
+                        status, commissioning_year, user_id
+                    )
                 )
                 machine_id = cur.fetchone()[0]
 
@@ -798,10 +810,11 @@ class DatabaseManager:
                 """
                 UPDATE equipment.machines
                 SET folder_path = %s,
-                    updated_at = CURRENT_TIMESTAMP
+                    updated_at = CURRENT_TIMESTAMP,
+                    updated_by_user_id = %s
                 WHERE id = %s
                 """,
-                (new_folder_path, machine_id)
+                (new_folder_path, auth.get_current_user_id() if auth else 1, machine_id)
             )
             conn.commit()
             cur.close()

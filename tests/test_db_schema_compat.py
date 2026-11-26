@@ -221,6 +221,65 @@ class SchemaCompatibilityTests(unittest.TestCase):
         self.assertEqual(params, (42, 17))
         conn.commit.assert_called_once()
 
+    def test_save_equipment_records_current_user_for_machine_audit(self):
+        db = DatabaseManager()
+        db.auth_manager.current_user = {'id': 42, 'role': 'editor'}
+        conn = MagicMock()
+        cur = MagicMock()
+        conn.cursor.return_value = cur
+
+        with patch.object(db, 'get_connection', return_value=conn):
+            ok, _ = db.save_equipment({
+                'id': 17,
+                'workshop_id': 3,
+                'inventory_number': 123,
+                'name': 'Тестовый станок',
+                'sub_folder': 'Цех/станок',
+                'controller': 'PLC',
+                'status': 'В работе',
+                'year_built': 2020,
+            })
+
+        machine_query, machine_params = cur.execute.call_args_list[0].args
+        self.assertTrue(ok)
+        self.assertIn('updated_by_user_id = %s', machine_query)
+        self.assertEqual(machine_params[-2:], (42, 17))
+        conn.commit.assert_called_once()
+
+    def test_only_admin_can_create_equipment(self):
+        db = DatabaseManager()
+        db.auth_manager.current_user = {'id': 42, 'role': 'editor'}
+
+        with patch.object(db, 'get_connection') as get_connection:
+            ok, msg = db.save_equipment({'name': 'Новый станок'})
+
+        self.assertFalse(ok)
+        self.assertIn('только администратор', msg.lower())
+        get_connection.assert_not_called()
+
+    def test_admin_can_create_equipment(self):
+        db = DatabaseManager()
+        db.auth_manager.current_user = {'id': 1, 'role': 'admin'}
+        conn = MagicMock()
+        cur = MagicMock()
+        cur.fetchone.return_value = (18,)
+        conn.cursor.return_value = cur
+
+        with patch.object(db, 'get_connection', return_value=conn):
+            ok, _ = db.save_equipment({
+                'workshop_id': 3,
+                'inventory_number': 123,
+                'name': 'Новый станок',
+                'status': 'В работе',
+            })
+
+        machine_query, machine_params = cur.execute.call_args_list[0].args
+        self.assertTrue(ok)
+        self.assertIn('INSERT INTO equipment.machines', machine_query)
+        self.assertIn('updated_by_user_id', machine_query)
+        self.assertEqual(machine_params[-1], 1)
+        conn.commit.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main()

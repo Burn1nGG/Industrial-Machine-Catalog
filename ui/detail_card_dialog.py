@@ -140,6 +140,7 @@ class DetailCardDialog(QDialog):
     def __init__(self, equipment_dict, db_manager, folder_router, parent=None):
         super().__init__(parent)
         self.eq_data = dict(equipment_dict)
+        self.is_new_equipment = not bool(self.eq_data.get('id'))
         self.db_manager = db_manager
         self.folder_router = folder_router
         
@@ -151,7 +152,10 @@ class DetailCardDialog(QDialog):
 
         inv_num = self.eq_data.get('inventory_number', '')
         eq_name = self.eq_data.get('name', 'Без названия')
-        self.setWindowTitle(f"Карточка станка: {inv_num} — {eq_name}")
+        if self.is_new_equipment:
+            self.setWindowTitle("Добавление нового станка")
+        else:
+            self.setWindowTitle(f"Карточка станка: {inv_num} — {eq_name}")
         self.resize(1150, 780)
         self.setMinimumSize(850, 620)
         self.setWindowState(Qt.WindowState.WindowMaximized)
@@ -325,6 +329,7 @@ class DetailCardDialog(QDialog):
         self.btn_open_eq_folder_for_photo = QPushButton("📁 Открыть папку оборудования")
         self.btn_open_eq_folder_for_photo.setObjectName("FolderButton")
         self.btn_open_eq_folder_for_photo.clicked.connect(self.on_open_folder)
+        self.btn_open_eq_folder_for_photo.setVisible(not self.is_new_equipment)
 
         self.btn_recheck_photo = QPushButton("🔄 Проверить наличие main.jpg")
         self.btn_recheck_photo.setObjectName("PhotoActionButton")
@@ -390,10 +395,12 @@ class DetailCardDialog(QDialog):
         self.workshops_list = self.db_manager.get_workshops()
         curr_ws_id = self.eq_data.get('workshop_id')
         selected_idx = 0
+        if self.is_new_equipment:
+            self.workshop_combo.addItem("— Выберите цех —", None)
         for idx, ws in enumerate(self.workshops_list):
             self.workshop_combo.addItem(ws['name'], ws['id'])
             if ws['id'] == curr_ws_id:
-                selected_idx = idx
+                selected_idx = idx + int(self.is_new_equipment)
         self.workshop_combo.setCurrentIndex(selected_idx)
         self.workshop_combo.currentIndexChanged.connect(self._on_header_inputs_changed)
 
@@ -438,6 +445,7 @@ class DetailCardDialog(QDialog):
         btn_folder_action.setObjectName("FolderButton")
         btn_folder_action.setStyleSheet("font-size: 13px; padding: 9px;")
         btn_folder_action.clicked.connect(self.on_open_folder)
+        btn_folder_action.setVisible(not self.is_new_equipment)
         specs_card_layout.addWidget(btn_folder_action)
 
         specs_card_layout.addStretch()
@@ -725,8 +733,9 @@ class DetailCardDialog(QDialog):
         self.btn_quick_folder = QPushButton("📁 Открыть папку в Explorer")
         self.btn_quick_folder.setObjectName("FolderButton")
         self.btn_quick_folder.clicked.connect(self.on_open_folder)
+        self.btn_quick_folder.setVisible(not self.is_new_equipment)
 
-        self.btn_save = QPushButton("Сохранить изменения")
+        self.btn_save = QPushButton("Добавить станок" if self.is_new_equipment else "Сохранить изменения")
         self.btn_save.setObjectName("SearchButton")
         self.btn_save.clicked.connect(self.on_save)
 
@@ -755,6 +764,8 @@ class DetailCardDialog(QDialog):
         auth = getattr(self.db_manager, 'auth_manager', None)
         can_edit = auth.can_edit() if auth else True
         can_delete = auth.can_delete() if auth else True
+        can_create = bool(auth and auth.is_admin())
+        can_edit_fields = can_edit and (not self.is_new_equipment or can_create)
 
         # General and technical specs inputs
         for inp in (
@@ -763,29 +774,31 @@ class DetailCardDialog(QDialog):
             self.screen_input, self.processor_input, self.ram_input,
             self.rom_input, self.os_input, self.antivirus_input
         ):
-            inp.setReadOnly(not can_edit)
+            inp.setReadOnly(not can_edit_fields)
 
-        self.workshop_combo.setEnabled(can_edit)
-        self.year_input.setEnabled(can_edit)
-        self.status_combo.setEnabled(can_edit)
+        self.workshop_combo.setEnabled(can_edit_fields)
+        self.year_input.setEnabled(can_edit_fields)
+        self.status_combo.setEnabled(can_edit_fields)
 
         # Bottom save button
-        self.btn_save.setEnabled(can_edit)
-        if can_edit:
+        self.btn_save.setEnabled(can_edit_fields)
+        if self.is_new_equipment and not can_create:
+            self.btn_save.setToolTip("Добавлять новые станки может только администратор")
+        elif can_edit:
             self.btn_save.setToolTip("Сохранить изменения карточки станка в базе данных")
         else:
             self.btn_save.setToolTip("Требуется авторизация с правами редактора для сохранения")
 
         # Maintenance controls
-        self.btn_new_maint.setEnabled(can_edit)
-        self.btn_save_maint.setEnabled(can_edit)
+        self.btn_new_maint.setEnabled(can_edit and not self.is_new_equipment)
+        self.btn_save_maint.setEnabled(can_edit and not self.is_new_equipment)
         self.btn_delete_maint.setEnabled(can_delete and self.current_maint_id is not None)
 
-        self.maint_type_input.setReadOnly(not can_edit)
-        self.maint_start_input.setReadOnly(not can_edit)
-        self.maint_end_input.setReadOnly(not can_edit)
-        self.maint_notes_view.setReadOnly(not can_edit)
-        self.maint_work_view.setReadOnly(not can_edit)
+        self.maint_type_input.setReadOnly(not can_edit or self.is_new_equipment)
+        self.maint_start_input.setReadOnly(not can_edit or self.is_new_equipment)
+        self.maint_end_input.setReadOnly(not can_edit or self.is_new_equipment)
+        self.maint_notes_view.setReadOnly(not can_edit or self.is_new_equipment)
+        self.maint_work_view.setReadOnly(not can_edit or self.is_new_equipment)
 
     # =========================================================================
     # --- PHOTO LOGIC & HELPERS ---
@@ -1154,8 +1167,18 @@ class DetailCardDialog(QDialog):
     # =========================================================================
     def on_save(self):
         auth = getattr(self.db_manager, 'auth_manager', None)
+        if self.is_new_equipment and (not auth or not auth.is_admin()):
+            QMessageBox.warning(self, "Доступ ограничен", "Добавлять новый станок может только администратор.")
+            return
         if auth and not auth.can_edit():
             QMessageBox.warning(self, "Доступ ограничен", "Для сохранения изменений станка требуется войти с правами редактора или администратора.")
+            return
+
+        if self.is_new_equipment and not self.name_input.text().strip():
+            QMessageBox.warning(self, "Не указано название", "Введите название станка.")
+            return
+        if self.is_new_equipment and self.workshop_combo.currentData() is None:
+            QMessageBox.warning(self, "Не выбран цех", "Добавьте цех в базу и выберите его для нового станка.")
             return
 
         updated_data = {

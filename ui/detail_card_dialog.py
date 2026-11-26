@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QPushButton, QLabel, QTabWidget, QWidget, QComboBox,
     QTableWidget, QTableWidgetItem, QHeaderView,
     QMessageBox, QSpinBox, QFrame, QScrollArea, QTextEdit,
-    QAbstractItemView, QStackedWidget
+    QAbstractItemView, QStackedWidget, QStyle
 )
 from PySide6.QtCore import Qt, QThread, Signal, QSize
 from PySide6.QtGui import QPixmap, QImage, QCursor
@@ -231,8 +231,10 @@ class DetailCardDialog(QDialog):
         photo_hdr = QHBoxLayout()
         photo_title = QLabel("📷 Внешний вид станка")
         photo_title.setStyleSheet("font-size: 14px; font-weight: bold; color: #F1F5F9;")
-        self.btn_refresh_photo = QPushButton("🔄")
+        self.btn_refresh_photo = QPushButton()
         self.btn_refresh_photo.setObjectName("ResetButton")
+        self.btn_refresh_photo.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload))
+        self.btn_refresh_photo.setIconSize(QSize(16, 16))
         self.btn_refresh_photo.setToolTip("Перепроверить и обновить фотографию станка")
         self.btn_refresh_photo.setFixedSize(32, 30)
         self.btn_refresh_photo.clicked.connect(self.start_photo_load)

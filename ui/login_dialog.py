@@ -42,7 +42,7 @@ class LoginDialog(QDialog):
         form_layout.setSpacing(10)
 
         self.username_input = QLineEdit()
-        self.username_input.setPlaceholderText("Например: admin или operator")
+        self.username_input.setPlaceholderText("Введите логин")
         self.username_input.setMinimumHeight(32)
 
         self.password_input = QLineEdit()

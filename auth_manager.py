@@ -93,9 +93,33 @@ class AuthManager(QObject):
                     'full_name': row[2] or row[1],
                     'role': row[3] or self.ROLE_VIEWER
                 }
+                audit_ok, audit_message = self.db_manager.log_activity(
+                    "login",
+                    "Вход пользователя в систему",
+                    actor={
+                        "user_id": self.current_user["id"],
+                        "username": self.current_user["username"],
+                        "display_name": self.current_user["full_name"],
+                    },
+                )
+                if not audit_ok:
+                    self.current_user = None
+                    return False, f"Вход отменён: не удалось записать аудит. {audit_message}"
                 self.user_changed.emit(self.current_user)
                 return True, f"Успешный вход: {self.get_display_name()}"
             else:
+                audit_ok, audit_message = self.db_manager.log_activity(
+                    "login",
+                    "Неудачная попытка входа",
+                    result="failure",
+                    actor={
+                        "user_id": None,
+                        "username": username,
+                        "display_name": username,
+                    },
+                )
+                if not audit_ok:
+                    return False, f"Неверное имя пользователя или пароль. {audit_message}"
                 return False, "Неверное имя пользователя или пароль."
 
         except Exception as e:
@@ -108,6 +132,19 @@ class AuthManager(QObject):
             return False, f"Ошибка подключения к БД при авторизации:\n{err_msg}"
 
     def logout(self):
+        user = self.current_user
+        if not user:
+            return True, ""
+        audit_ok, audit_message = self.db_manager.log_activity(
+            "logout",
+            "Завершение сеанса пользователя",
+            actor={
+                "user_id": user.get("id"),
+                "username": user.get("username"),
+                "display_name": user.get("full_name") or user.get("username"),
+            },
+        )
         self.current_user = None
         self.user_changed.emit(None)
+        return audit_ok, audit_message
 

@@ -169,7 +169,9 @@ class AllMaintenanceTests(unittest.TestCase):
              patch.object(self.db, 'search_equipment', return_value=[]):
             win = MainWindow()
             self.assertTrue(hasattr(win, 'btn_all_maint'))
-            self.assertEqual(win.btn_all_maint.text(), "🛠 История обслуживания")
+            self.assertIn(win.btn_all_maint.text(), ("🛠 История обслуживания", "🛠"))
+            if win._sidebar_collapsed:
+                self.assertEqual(win.btn_all_maint.toolTip(), "История обслуживания")
             self.assertTrue(hasattr(win, 'open_all_maintenance_dialog'))
 
     def test_main_window_does_not_open_duplicate_card_from_action_column(self):

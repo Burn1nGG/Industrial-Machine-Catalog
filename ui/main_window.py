@@ -15,6 +15,7 @@ from folder_router import FolderRouter
 from ui.db_settings_dialog import DBSettingsDialog
 from ui.detail_card_dialog import DetailCardDialog
 from ui.all_maintenance_dialog import AllMaintenanceDialog
+from ui.activity_dashboard import ActivityDashboard
 from ui.login_dialog import LoginDialog
 from ui.dialog_utils import ask_yes_cancel
 from ui.styles import get_stylesheet
@@ -38,6 +39,14 @@ class _ExcelSyncTask(QRunnable):
         self.retry = retry
         self.notify_user = notify_user
         self.import_manual = import_manual
+        self.import_count = 0
+        self.import_succeeded = False
+        self.import_warning_count = 0
+        self.audit_actor = (
+            db_manager._audit_actor()
+            if hasattr(db_manager, "_audit_actor")
+            else None
+        )
         self.signals = _ExcelSyncSignals()
 
     def run(self):
@@ -48,7 +57,11 @@ class _ExcelSyncTask(QRunnable):
                 imported, import_count, import_warnings, import_message = import_manual_maintenance_from_excel(
                     self.db_manager,
                     folder_router=self.folder_router,
+                    actor=self.audit_actor,
                 )
+                self.import_count = import_count
+                self.import_succeeded = imported
+                self.import_warning_count = len(import_warnings)
                 if not imported:
                     status = "locked" if "заблокирован" in import_message.casefold() or "недоступен" in import_message.casefold() else "error"
                     if import_warnings:
@@ -106,6 +119,7 @@ class MainWindow(QMainWindow):
         self._theme = self._settings.value("theme", "dark")
         self._sidebar_collapsed = self._settings.value("sidebar_collapsed", False, type=bool)
         self.maintenance_page = None
+        self.audit_page = None
 
         self.equipment_list = []
         self._sort_columns = list(DEFAULT_SORT_COLUMNS)
@@ -161,6 +175,10 @@ class MainWindow(QMainWindow):
         self.btn_nav_maintenance.clicked.connect(self._navigate_to_maintenance)
         self.sidebar_layout.addWidget(self.btn_nav_catalog)
         self.sidebar_layout.addWidget(self.btn_nav_maintenance)
+        self.btn_nav_audit = self._create_nav_button("▤", "Активность пользователей")
+        self.btn_nav_audit.setVisible(False)
+        self.btn_nav_audit.clicked.connect(self._navigate_to_audit)
+        self.sidebar_layout.addWidget(self.btn_nav_audit)
         self.sidebar_layout.addStretch()
 
         self.btn_nav_settings = self._create_nav_button("⚙", "Настройки")
@@ -367,6 +385,23 @@ class MainWindow(QMainWindow):
     def _navigate_to_maintenance(self):
         self.open_all_maintenance_dialog()
 
+    def _navigate_to_audit(self):
+        auth = getattr(self.db_manager, "auth_manager", None)
+        if not auth or not auth.is_admin():
+            return
+        if self.audit_page is None:
+            self.audit_page = ActivityDashboard(
+                self.db_manager,
+                self.content_stack,
+                theme=self._theme,
+            )
+            self.audit_page.close_requested.connect(self._navigate_to_catalog)
+            self.content_stack.addWidget(self.audit_page)
+        else:
+            self.audit_page.refresh_all()
+        self.content_stack.setCurrentWidget(self.audit_page)
+        self.btn_nav_audit.setChecked(True)
+
     def _navigate_to_settings(self):
         self.open_settings_dialog()
         self._navigate_to_catalog()
@@ -386,6 +421,7 @@ class MainWindow(QMainWindow):
         for button, icon, label in (
             (self.btn_nav_catalog, "▦", "Каталог"),
             (self.btn_nav_maintenance, "🛠", "История обслуживания"),
+            (self.btn_nav_audit, "▤", "Активность пользователей"),
             (self.btn_nav_settings, "⚙", "Настройки"),
         ):
             button.setText(icon if collapsed else f"{icon} {label}")
@@ -404,6 +440,8 @@ class MainWindow(QMainWindow):
         self._theme = "light" if self._theme == "dark" else "dark"
         self._settings.setValue("theme", self._theme)
         self.setStyleSheet(get_stylesheet(self._theme))
+        if self.audit_page is not None:
+            self.audit_page.set_theme(self._theme)
         self._apply_sidebar_state()
 
     def _update_theme_button(self):
@@ -781,8 +819,10 @@ class MainWindow(QMainWindow):
                 "Выход из системы",
                 "Вы уверены, что хотите выйти из учётной записи и перейти в режим только для чтения?"
             ):
-                self.db_manager.auth_manager.logout()
+                audit_ok, audit_message = self.db_manager.auth_manager.logout()
                 self.update_status_bar("Выполнен выход. Включен режим только для чтения.")
+                if not audit_ok:
+                    QMessageBox.warning(self, "Ошибка аудита", audit_message)
         else:
             dlg = LoginDialog(self.db_manager.auth_manager, self)
             if dlg.exec() == LoginDialog.DialogCode.Accepted:
@@ -790,7 +830,11 @@ class MainWindow(QMainWindow):
 
     def on_user_changed(self, user):
         auth = getattr(self.db_manager, "auth_manager", None)
-        self.btn_add_machine.setVisible(bool(auth and auth.is_admin()))
+        is_admin = bool(auth and auth.is_admin())
+        self.btn_add_machine.setVisible(is_admin)
+        self.btn_nav_audit.setVisible(is_admin)
+        if not is_admin and self.audit_page is not None and self.content_stack.currentWidget() is self.audit_page:
+            self._navigate_to_catalog()
 
         if user:
             self.auth_status_pill.setText(f"👤 {self.db_manager.auth_manager.get_display_name()}")
@@ -854,6 +898,37 @@ class MainWindow(QMainWindow):
 
         success, count, status_code, message = result
         self.status_bar.showMessage(message, 15000)
+        audit_errors = []
+        if notify_user:
+            if task.import_manual and not task.import_succeeded:
+                imported, audit_message = self.db_manager.log_activity(
+                    "excel_import",
+                    f"Импорт из Excel: {task.import_count} записей",
+                    object_type="maintenance",
+                    new_values={"imported_count": task.import_count},
+                    result="failure",
+                    actor=task.audit_actor,
+                )
+                if not imported:
+                    audit_errors.append(audit_message)
+            export_result = "success" if success and status_code != "warning" else (
+                "warning" if success else "failure"
+            )
+            exported, audit_message = self.db_manager.log_activity(
+                "excel_export",
+                f"Синхронизация с Excel: {count} записей. {message}",
+                object_type="maintenance",
+                new_values={"record_count": count},
+                result=export_result,
+                actor=task.audit_actor,
+            )
+            if not exported:
+                audit_errors.append(audit_message)
+        if audit_errors:
+            error_message = "\n".join(audit_errors)
+            self.status_bar.showMessage(f"{message} | {error_message}", 15000)
+            if notify_user:
+                QMessageBox.warning(self, "Ошибка аудита", error_message)
         if notify_user and status_code == "locked":
             QMessageBox.information(self, "Синхронизация Excel", message)
         elif notify_user and status_code == "warning":

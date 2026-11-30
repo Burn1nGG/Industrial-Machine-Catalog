@@ -242,6 +242,7 @@ QPushButton#LogoutButton:hover {
 /* --- TABLE WIDGET --- */
 QTableWidget {
     background-color: #0F172A;
+    alternate-background-color: #1E293B;
     border: 1px solid #334155;
     gridline-color: #1E293B;
     border-radius: 6px;

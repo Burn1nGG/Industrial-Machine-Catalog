@@ -6,8 +6,9 @@ import os
 import sys
 import json
 import copy
+import socket
 import psycopg2
-from psycopg2.extras import RealDictCursor
+from psycopg2.extras import Json, RealDictCursor
 from auth_manager import AuthManager
 import credential_manager
 
@@ -209,6 +210,365 @@ class DatabaseManager:
             "computer_specs": "equipment.computer_specs",
             "machine_maintenance": "equipment.machine_maintenance"
         }
+
+    def _audit_actor(self):
+        auth = getattr(self, "auth_manager", None)
+        user = getattr(auth, "current_user", None) if auth else None
+        if not isinstance(user, dict):
+            return {"user_id": None, "username": "guest", "display_name": "Гость"}
+        return {
+            "user_id": user.get("id"),
+            "username": user.get("username") or "unknown",
+            "display_name": user.get("full_name") or user.get("username") or "Пользователь",
+        }
+
+    def _write_audit_entry(
+        self,
+        cursor,
+        event_type,
+        description,
+        object_type=None,
+        object_id=None,
+        inventory_number=None,
+        object_name=None,
+        workshop_id=None,
+        workshop_name=None,
+        old_values=None,
+        new_values=None,
+        result="success",
+        actor=None,
+    ):
+        actor = actor or self._audit_actor()
+        json_dumps = lambda value: json.dumps(value, ensure_ascii=False, default=str)
+        cursor.execute(
+            """
+            INSERT INTO equipment.audit_log (
+                user_id, username, display_name, event_type, object_type, object_id,
+                inventory_number, object_name, workshop_id, workshop_name, description,
+                old_values, new_values, result, computer_name
+            ) VALUES (
+                %s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s,
+                %s, %s, %s, %s
+            );
+            """,
+            (
+                actor.get("user_id"),
+                actor.get("username") or "unknown",
+                actor.get("display_name") or actor.get("username") or "Пользователь",
+                event_type,
+                object_type,
+                str(object_id) if object_id is not None else None,
+                str(inventory_number) if inventory_number is not None else None,
+                object_name,
+                workshop_id,
+                workshop_name,
+                description,
+                Json(old_values, dumps=json_dumps) if old_values is not None else None,
+                Json(new_values, dumps=json_dumps) if new_values is not None else None,
+                result,
+                socket.gethostname(),
+            ),
+        )
+
+    def log_activity(
+        self,
+        event_type,
+        description,
+        object_type=None,
+        object_id=None,
+        inventory_number=None,
+        object_name=None,
+        workshop_id=None,
+        workshop_name=None,
+        old_values=None,
+        new_values=None,
+        result="success",
+        actor=None,
+    ):
+        """Persist a standalone audit event and return an explicit status."""
+        conn = None
+        cur = None
+        try:
+            conn = self.get_connection()
+            cur = conn.cursor()
+            self._write_audit_entry(
+                cur,
+                event_type,
+                description,
+                object_type=object_type,
+                object_id=object_id,
+                inventory_number=inventory_number,
+                object_name=object_name,
+                workshop_id=workshop_id,
+                workshop_name=workshop_name,
+                old_values=old_values,
+                new_values=new_values,
+                result=result,
+                actor=actor,
+            )
+            conn.commit()
+            return True, ""
+        except psycopg2.Error as exc:
+            if conn:
+                conn.rollback()
+            return False, f"Не удалось записать событие аудита: {safe_str_err(exc)}"
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
+
+    def _log_failed_activity(self, event_type, description, **object_data):
+        logged, message = self.log_activity(
+            event_type,
+            description,
+            result="failure",
+            **object_data,
+        )
+        return "" if logged else f"\nНе удалось записать результат в аудит: {message}"
+
+    def _require_audit_admin(self):
+        auth = getattr(self, "auth_manager", None)
+        if not auth or not auth.is_admin():
+            raise PermissionError("Просмотр журнала аудита доступен только администратору.")
+
+    @staticmethod
+    def _audit_filters(filters):
+        conditions = []
+        params = []
+        for key, column in (("username", "username"), ("event_type", "event_type")):
+            value = filters.get(key)
+            if value:
+                conditions.append(f"{column} = %s")
+                params.append(value)
+        workshop_id = filters.get("workshop_id")
+        if workshop_id:
+            conditions.append("workshop_id = %s")
+            params.append(int(workshop_id))
+        inventory = str(filters.get("inventory_number") or "").strip()
+        if inventory:
+            conditions.append("inventory_number ILIKE %s")
+            params.append(f"%{inventory}%")
+        date_from = filters.get("date_from")
+        if date_from:
+            conditions.append("occurred_at >= %s::date")
+            params.append(date_from)
+        date_to = filters.get("date_to")
+        if date_to:
+            conditions.append("occurred_at < (%s::date + INTERVAL '1 day')")
+            params.append(date_to)
+        return (" AND ".join(conditions) if conditions else "TRUE"), params
+
+    def _fetch_audit_rows(self, query, params=()):
+        self._require_audit_admin()
+        conn = None
+        cur = None
+        try:
+            conn = self.get_connection()
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            cur.execute(query, params)
+            return [dict(row) for row in cur.fetchall()]
+        except psycopg2.Error as exc:
+            raise RuntimeError(f"Ошибка чтения журнала аудита: {safe_str_err(exc)}") from exc
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
+
+    def get_audit_users(self):
+        return self._fetch_audit_rows(
+            """
+            SELECT username, MAX(display_name) AS display_name
+            FROM equipment.audit_log
+            GROUP BY username
+            ORDER BY display_name, username;
+            """
+        )
+
+    def get_audit_history(self, **filters):
+        where_sql, params = self._audit_filters(filters)
+        return self._fetch_audit_rows(
+            f"""
+            SELECT id, occurred_at, user_id, username, display_name, event_type,
+                   object_type, object_id, inventory_number, object_name,
+                   workshop_id, workshop_name, description, old_values, new_values,
+                   result, computer_name
+            FROM equipment.audit_log
+            WHERE {where_sql}
+            ORDER BY occurred_at DESC, id DESC
+            LIMIT 5000;
+            """,
+            params,
+        )
+
+    def get_audit_changes(self, **filters):
+        where_sql, params = self._audit_filters(filters)
+        return self._fetch_audit_rows(
+            f"""
+            SELECT id, occurred_at, username, display_name, event_type,
+                   inventory_number, object_name, description,
+                   old_values, new_values, result
+            FROM equipment.audit_log
+            WHERE ({where_sql})
+              AND (old_values IS NOT NULL OR new_values IS NOT NULL)
+              AND event_type IN (
+                  'equipment_create', 'equipment_update',
+                  'maintenance_create', 'maintenance_update', 'maintenance_delete'
+              )
+            ORDER BY occurred_at DESC, id DESC
+            LIMIT 5000;
+            """,
+            params,
+        )
+
+    def get_audit_statistics(self, date_from=None, date_to=None):
+        self._require_audit_admin()
+        filters = {"date_from": date_from, "date_to": date_to}
+        where_sql, params = self._audit_filters(filters)
+        conn = None
+        cur = None
+        try:
+            conn = self.get_connection()
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            cur.execute(
+                f"""
+                SELECT COUNT(*) AS operations,
+                       COUNT(*) FILTER (WHERE event_type = 'login' AND result = 'success') AS logins,
+                       COUNT(*) FILTER (WHERE event_type = 'equipment_create') AS equipment_added,
+                       COUNT(*) FILTER (WHERE event_type = 'equipment_update') AS equipment_changed,
+                       COUNT(*) FILTER (WHERE event_type = 'maintenance_create') AS maintenance_added,
+                       COUNT(*) FILTER (WHERE result = 'failure') AS failures
+                FROM equipment.audit_log
+                WHERE {where_sql};
+                """,
+                params,
+            )
+            summary = dict(cur.fetchone())
+
+            cur.execute(
+                f"""
+                SELECT username, MAX(display_name) AS display_name,
+                       COUNT(*) AS operations,
+                       COUNT(*) FILTER (WHERE event_type = 'login' AND result = 'success') AS logins,
+                       COUNT(*) FILTER (WHERE event_type = 'equipment_create') AS equipment_added,
+                       COUNT(*) FILTER (WHERE event_type = 'equipment_update') AS equipment_changed,
+                       COUNT(*) FILTER (WHERE event_type = 'maintenance_create') AS maintenance_added
+                FROM equipment.audit_log
+                WHERE {where_sql}
+                GROUP BY username
+                ORDER BY operations DESC, display_name
+                LIMIT 100;
+                """,
+                params,
+            )
+            by_user = [dict(row) for row in cur.fetchall()]
+
+            cur.execute(
+                f"""
+                SELECT event_type, result, COUNT(*) AS operations
+                FROM equipment.audit_log
+                WHERE {where_sql}
+                GROUP BY event_type, result
+                ORDER BY operations DESC, event_type;
+                """,
+                params,
+            )
+            by_event = [dict(row) for row in cur.fetchall()]
+
+            cur.execute(
+                f"""
+                SELECT date_trunc('day', occurred_at)::date AS period, COUNT(*) AS operations
+                FROM equipment.audit_log
+                WHERE {where_sql}
+                GROUP BY period
+                ORDER BY period DESC
+                LIMIT 90;
+                """,
+                params,
+            )
+            by_day = [dict(row) for row in cur.fetchall()]
+
+            cur.execute(
+                f"""
+                SELECT date_trunc('month', occurred_at)::date AS period, COUNT(*) AS operations
+                FROM equipment.audit_log
+                WHERE {where_sql}
+                GROUP BY period
+                ORDER BY period DESC
+                LIMIT 36;
+                """,
+                params,
+            )
+            by_month = [dict(row) for row in cur.fetchall()]
+            return {
+                "summary": summary,
+                "by_user": by_user,
+                "by_event": by_event,
+                "by_day": by_day,
+                "by_month": by_month,
+            }
+        except psycopg2.Error as exc:
+            raise RuntimeError(f"Ошибка загрузки статистики аудита: {safe_str_err(exc)}") from exc
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
+
+    @staticmethod
+    def _equipment_audit_snapshot(cursor, machine_id):
+        fields = (
+            "inventory_number", "machine_name", "workshop_id", "workshop_name",
+            "folder_path", "controller", "status", "commissioning_year",
+            "mac_address", "ip_address", "screen", "processor", "ram", "rom",
+            "operating_system", "antivirus",
+        )
+        cursor.execute(
+            """
+            SELECT m.inventory_number, m.machine_name, m.workshop_id, w.name,
+                   m.folder_path, m.controller, m.status, m.commissioning_year,
+                   cs.mac_address, cs.ip_address, cs.screen, cs.processor, cs.ram,
+                   cs.rom, cs.operating_system, cs.antivirus
+            FROM equipment.machines m
+            LEFT JOIN equipment.workshops w ON w.id = m.workshop_id
+            LEFT JOIN equipment.computer_specs cs ON cs.machine_id = m.id
+            WHERE m.id = %s
+            FOR UPDATE OF m;
+            """,
+            (machine_id,),
+        )
+        row = cursor.fetchone()
+        if not isinstance(row, (tuple, list)):
+            return None
+        return dict(zip(fields, row))
+
+    @staticmethod
+    def _maintenance_audit_snapshot(cursor, record_id):
+        fields = (
+            "id", "machine_id", "issue_task", "start_date", "end_date",
+            "work_performed", "notes", "is_deleted", "inventory_number",
+            "machine_name", "workshop_id", "workshop_name",
+        )
+        cursor.execute(
+            """
+            SELECT mm.id, mm.machine_id, mm.issue_task,
+                   mm.start_date::text, mm.end_date::text,
+                   mm.work_performed, mm.notes, mm.is_deleted,
+                   m.inventory_number, m.machine_name, m.workshop_id, w.name
+            FROM equipment.machine_maintenance mm
+            LEFT JOIN equipment.machines m ON m.id = mm.machine_id
+            LEFT JOIN equipment.workshops w ON w.id = m.workshop_id
+            WHERE mm.id = %s
+            FOR UPDATE OF mm;
+            """,
+            (record_id,),
+        )
+        row = cursor.fetchone()
+        if not isinstance(row, (tuple, list)):
+            return None
+        return dict(zip(fields, row))
 
     def test_connection(self, db_cfg=None):
         if db_cfg is None:
@@ -590,11 +950,13 @@ class DatabaseManager:
         """Сохраняет или создает запись в equipment.machine_maintenance."""
         if not self.auth_manager.can_edit():
             return False, "Отказано в доступе: требуются права редактора или администратора.", None
+        conn = None
+        cur = None
+        record_id = maint_data.get('id')
+        machine_id = maint_data.get('machine_id')
         try:
             conn = self.get_connection()
             cur = conn.cursor()
-            record_id = maint_data.get('id')
-            machine_id = maint_data.get('machine_id')
             issue_task = maint_data.get('issue_task', maint_data.get('work_type')) or ''
             start_date = maint_data.get('start_date') or None
             end_date = maint_data.get('end_date') or None
@@ -609,6 +971,7 @@ class DatabaseManager:
                 end_date = None
 
             if record_id:
+                old_snapshot = self._maintenance_audit_snapshot(cur, int(record_id))
                 cur.execute(
                     """
                     UPDATE equipment.machine_maintenance SET
@@ -627,15 +990,23 @@ class DatabaseManager:
                 result = cur.fetchone()
                 if not result:
                     conn.rollback()
-                    cur.close()
-                    conn.close()
-                    return False, "Запись обслуживания не найдена.", None
+                    audit_error = self._log_failed_activity(
+                        "maintenance_update",
+                        f"Не найдена запись обслуживания #{record_id}",
+                        object_type="maintenance",
+                        object_id=record_id,
+                    )
+                    return False, f"Запись обслуживания не найдена.{audit_error}", None
                 saved_id = result[0]
             else:
                 if not machine_id:
-                    cur.close()
-                    conn.close()
-                    return False, "Не указан станок (machine_id)", None
+                    conn.rollback()
+                    audit_error = self._log_failed_activity(
+                        "maintenance_create",
+                        "Не удалось создать запись обслуживания: не указан станок",
+                        object_type="maintenance",
+                    )
+                    return False, f"Не указан станок (machine_id).{audit_error}", None
 
                 cur.execute(
                     """
@@ -649,13 +1020,58 @@ class DatabaseManager:
                 )
                 saved_id = cur.fetchone()[0]
 
+            new_snapshot = self._maintenance_audit_snapshot(cur, int(saved_id))
+            if new_snapshot is None:
+                new_snapshot = {
+                    "id": saved_id,
+                    "machine_id": machine_id,
+                    "issue_task": issue_task,
+                    "start_date": start_date,
+                    "end_date": end_date,
+                    "work_performed": work_performed,
+                    "notes": notes,
+                }
+            if record_id:
+                changed_fields = {
+                    key for key in new_snapshot
+                    if old_snapshot and old_snapshot.get(key) != new_snapshot.get(key)
+                }
+                old_values = {key: old_snapshot[key] for key in changed_fields}
+                new_values = {key: new_snapshot[key] for key in changed_fields}
+            else:
+                old_values = None
+                new_values = new_snapshot
+            self._write_audit_entry(
+                cur,
+                "maintenance_update" if record_id else "maintenance_create",
+                f"{'Изменена' if record_id else 'Создана'} запись обслуживания #{saved_id}",
+                object_type="maintenance",
+                object_id=saved_id,
+                inventory_number=new_snapshot.get("inventory_number"),
+                object_name=new_snapshot.get("machine_name"),
+                workshop_id=new_snapshot.get("workshop_id"),
+                workshop_name=new_snapshot.get("workshop_name"),
+                old_values=old_values,
+                new_values=new_values,
+            )
             conn.commit()
-            cur.close()
-            conn.close()
             return True, "Запись обслуживания успешно сохранена в PostgreSQL!", saved_id
         except Exception as e:
+            if conn:
+                conn.rollback()
             print(f"DB Error save_machine_maintenance: {safe_str_err(e)}")
-            return False, f"Ошибка сохранения записи ТО: {safe_str_err(e)}", None
+            audit_error = self._log_failed_activity(
+                "maintenance_update" if record_id else "maintenance_create",
+                f"Не удалось сохранить запись обслуживания: {safe_str_err(e)}",
+                object_type="maintenance",
+                object_id=record_id,
+            )
+            return False, f"Ошибка сохранения записи ТО: {safe_str_err(e)}{audit_error}", None
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
 
     def delete_machine_maintenance(self, record_id):
         """Мягко удаляет запись и ставит ее в очередь на синхронизацию с Excel."""
@@ -663,9 +1079,12 @@ class DatabaseManager:
             return False, "Отказано в доступе: требуются права на удаление записей."
         if not record_id:
             return False, "Не указан ID записи"
+        conn = None
+        cur = None
         try:
             conn = self.get_connection()
             cur = conn.cursor()
+            old_snapshot = self._maintenance_audit_snapshot(cur, int(record_id))
             cur.execute(
                 """
                 UPDATE equipment.machine_maintenance
@@ -678,16 +1097,44 @@ class DatabaseManager:
             )
             if cur.rowcount == 0:
                 conn.rollback()
-                cur.close()
-                conn.close()
-                return False, "Запись не найдена или уже удалена."
+                audit_error = self._log_failed_activity(
+                    "maintenance_delete",
+                    f"Не найдена или уже удалена запись обслуживания #{record_id}",
+                    object_type="maintenance",
+                    object_id=record_id,
+                )
+                return False, f"Запись не найдена или уже удалена.{audit_error}"
+            self._write_audit_entry(
+                cur,
+                "maintenance_delete",
+                f"Удалена запись обслуживания #{record_id}",
+                object_type="maintenance",
+                object_id=record_id,
+                inventory_number=old_snapshot.get("inventory_number") if old_snapshot else None,
+                object_name=old_snapshot.get("machine_name") if old_snapshot else None,
+                workshop_id=old_snapshot.get("workshop_id") if old_snapshot else None,
+                workshop_name=old_snapshot.get("workshop_name") if old_snapshot else None,
+                old_values={"is_deleted": False},
+                new_values={"is_deleted": True},
+            )
             conn.commit()
-            cur.close()
-            conn.close()
             return True, "Запись успешно удалена из PostgreSQL!"
         except Exception as e:
+            if conn:
+                conn.rollback()
             print(f"DB Error delete_machine_maintenance: {safe_str_err(e)}")
-            return False, f"Ошибка удаления записи ТО: {safe_str_err(e)}"
+            audit_error = self._log_failed_activity(
+                "maintenance_delete",
+                f"Не удалось удалить запись обслуживания: {safe_str_err(e)}",
+                object_type="maintenance",
+                object_id=record_id,
+            )
+            return False, f"Ошибка удаления записи ТО: {safe_str_err(e)}{audit_error}"
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
 
     def save_equipment(self, eq_data):
         """Сохраняет изменения в machines и computer_specs без блокировки интерфейса."""
@@ -696,10 +1143,17 @@ class DatabaseManager:
             return False, "Отказано в доступе: требуются права редактора или администратора."
         if not eq_data.get('id') and not auth.is_admin():
             return False, "Добавлять новые станки может только администратор."
+        conn = None
+        cur = None
+        is_new = not eq_data.get('id')
         try:
             conn = self.get_connection()
             cur = conn.cursor()
             machine_id = eq_data.get('id')
+            old_snapshot = (
+                self._equipment_audit_snapshot(cur, machine_id)
+                if machine_id else None
+            )
 
             inventory_value = None
             raw_inventory = eq_data.get('inventory_number')
@@ -781,15 +1235,71 @@ class DatabaseManager:
                 )
             )
 
+            new_snapshot = self._equipment_audit_snapshot(cur, machine_id)
+            if new_snapshot is None:
+                new_snapshot = {
+                    "inventory_number": inventory_value,
+                    "machine_name": machine_name,
+                    "workshop_id": workshop_id,
+                    "folder_path": folder_path,
+                    "controller": controller,
+                    "status": status,
+                    "commissioning_year": commissioning_year,
+                    "mac_address": eq_data.get('mac_address') or '',
+                    "ip_address": eq_data.get('ip_address') or '',
+                    "screen": eq_data.get('screen') or '',
+                    "processor": eq_data.get('processor') or '',
+                    "ram": eq_data.get('ram') or '',
+                    "rom": eq_data.get('rom') or '',
+                    "operating_system": eq_data.get('operating_system') or '',
+                    "antivirus": eq_data.get('antivirus') or '',
+                }
+            if old_snapshot:
+                changed_fields = {
+                    key for key in new_snapshot
+                    if old_snapshot.get(key) != new_snapshot.get(key)
+                }
+                old_values = {key: old_snapshot.get(key) for key in changed_fields}
+                new_values = {key: new_snapshot.get(key) for key in changed_fields}
+            else:
+                old_values = None
+                new_values = new_snapshot
+            self._write_audit_entry(
+                cur,
+                "equipment_create" if is_new else "equipment_update",
+                f"{'Добавлено' if is_new else 'Изменено'} оборудование: "
+                f"{new_snapshot.get('machine_name') or machine_name}",
+                object_type="equipment",
+                object_id=machine_id,
+                inventory_number=new_snapshot.get("inventory_number"),
+                object_name=new_snapshot.get("machine_name") or machine_name,
+                workshop_id=new_snapshot.get("workshop_id"),
+                workshop_name=new_snapshot.get("workshop_name"),
+                old_values=old_values,
+                new_values=new_values,
+            )
             conn.commit()
-            cur.close()
-            conn.close()
             return True, "Данные сохранены в PostgreSQL!"
         except Exception as e:
+            if conn:
+                conn.rollback()
             print(f"DB Error save_equipment: {safe_str_err(e)}")
             self.use_demo_mode = False
             self.connection_failed_before = False
-            return False, f"Не удалось сохранить данные в PostgreSQL: {safe_str_err(e)}"
+            audit_error = self._log_failed_activity(
+                "equipment_create" if is_new else "equipment_update",
+                f"Не удалось сохранить оборудование: {safe_str_err(e)}",
+                object_type="equipment",
+                object_id=eq_data.get("id"),
+                inventory_number=eq_data.get("inventory_number"),
+                object_name=eq_data.get("name") or eq_data.get("machine_name"),
+            )
+            return False, f"Не удалось сохранить данные в PostgreSQL: {safe_str_err(e)}{audit_error}"
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
 
     def update_machine_folder_path(self, machine_id, new_folder_path):
         """
@@ -803,9 +1313,12 @@ class DatabaseManager:
         if auth and not auth.can_edit():
             return False, "Недостаточно прав для изменения пути к папке (требуются права редактора или администратора)."
 
+        conn = None
+        cur = None
         try:
             conn = self.get_connection()
             cur = conn.cursor()
+            old_snapshot = self._equipment_audit_snapshot(cur, int(machine_id))
             cur.execute(
                 """
                 UPDATE equipment.machines
@@ -816,11 +1329,41 @@ class DatabaseManager:
                 """,
                 (new_folder_path, auth.get_current_user_id() if auth else 1, machine_id)
             )
+            new_snapshot = self._equipment_audit_snapshot(cur, int(machine_id))
+            old_values = {"folder_path": old_snapshot.get("folder_path")} if old_snapshot else None
+            new_values = {"folder_path": new_snapshot.get("folder_path")} if new_snapshot else {
+                "folder_path": new_folder_path
+            }
+            self._write_audit_entry(
+                cur,
+                "equipment_update",
+                f"Изменен путь к папке оборудования #{machine_id}",
+                object_type="equipment",
+                object_id=machine_id,
+                inventory_number=(new_snapshot or old_snapshot or {}).get("inventory_number"),
+                object_name=(new_snapshot or old_snapshot or {}).get("machine_name"),
+                workshop_id=(new_snapshot or old_snapshot or {}).get("workshop_id"),
+                workshop_name=(new_snapshot or old_snapshot or {}).get("workshop_name"),
+                old_values=old_values,
+                new_values=new_values,
+            )
             conn.commit()
-            cur.close()
-            conn.close()
             return True, "Путь к папке оборудования успешно обновлен в базе данных."
         except Exception as e:
+            if conn:
+                conn.rollback()
             err = safe_str_err(e)
             print(f"DB Error update_machine_folder_path: {err}")
-            return False, f"Ошибка обновления пути к папке в БД: {err}"
+            audit_error = self._log_failed_activity(
+                "equipment_update",
+                f"Не удалось изменить путь к папке оборудования: {err}",
+                object_type="equipment",
+                object_id=machine_id,
+                new_values={"folder_path": new_folder_path},
+            )
+            return False, f"Ошибка обновления пути к папке в БД: {err}{audit_error}"
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()

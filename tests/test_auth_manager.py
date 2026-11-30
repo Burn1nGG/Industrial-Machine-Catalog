@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import MagicMock, patch
 from db_manager import DatabaseManager
 from auth_manager import AuthManager, hash_password
 
@@ -65,6 +66,32 @@ class AuthManagerTests(unittest.TestCase):
         self.assertFalse(auth.is_authenticated())
         self.assertEqual(auth.role, AuthManager.ROLE_VIEWER)
         self.assertFalse(auth.can_edit())
+
+    def test_login_and_logout_are_written_to_audit(self):
+        db = DatabaseManager()
+        login_conn, login_audit_conn, logout_audit_conn = (MagicMock() for _ in range(3))
+        login_cur = MagicMock()
+        login_cur.fetchone.return_value = (10, "alice", "Alice", "admin")
+        login_conn.cursor.return_value = login_cur
+        login_audit_cur = MagicMock()
+        login_audit_conn.cursor.return_value = login_audit_cur
+        logout_audit_cur = MagicMock()
+        logout_audit_conn.cursor.return_value = logout_audit_cur
+
+        with patch.object(
+            db,
+            "get_connection",
+            side_effect=[login_conn, login_audit_conn, logout_audit_conn],
+        ):
+            success, _ = db.auth_manager.login("alice", "password")
+            self.assertTrue(success)
+            self.assertTrue(db.auth_manager.is_authenticated())
+            self.assertEqual(login_audit_cur.execute.call_args.args[1][3], "login")
+
+            audit_ok, _ = db.auth_manager.logout()
+            self.assertTrue(audit_ok)
+            self.assertFalse(db.auth_manager.is_authenticated())
+            self.assertEqual(logout_audit_cur.execute.call_args.args[1][3], "logout")
 
     def test_db_operations_permission_denied_for_viewer(self):
         db = DatabaseManager()

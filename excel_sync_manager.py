@@ -113,7 +113,7 @@ def _get_maintenance_worksheet(workbook):
     return None
 
 
-def import_manual_maintenance_from_excel(db_manager, folder_router=None, excel_path=None):
+def import_manual_maintenance_from_excel(db_manager, folder_router=None, excel_path=None, actor=None):
     """Импортирует строки без ID из Excel по инвентарному номеру (колонка E).
 
     Возвращает `(success, imported_count, warnings, message)`. Строки с пустым или
@@ -138,7 +138,8 @@ def import_manual_maintenance_from_excel(db_manager, folder_router=None, excel_p
             cur = conn.cursor()
             cur.execute(
                 """
-                SELECT m.id, m.inventory_number, m.machine_name, w.name AS workshop_name
+                SELECT m.id, m.inventory_number, m.machine_name, m.workshop_id,
+                       w.name AS workshop_name
                 FROM equipment.machines m
                 LEFT JOIN equipment.workshops w ON w.id = m.workshop_id
                 ;
@@ -151,14 +152,19 @@ def import_manual_maintenance_from_excel(db_manager, folder_router=None, excel_p
                     "machine_id": int(row[0]),
                     "inventory_number": int(row[1]) if row[1] is not None else None,
                     "machine_name": row[2] or "",
-                    "workshop_name": row[3] or "",
+                    "workshop_id": row[3] if len(row) > 4 else None,
+                    "workshop_name": (row[4] if len(row) > 4 else row[3]) or "",
                 }
                 if machine["inventory_number"] is not None:
                     machine_by_inventory[machine["inventory_number"]] = machine
                 if machine["machine_name"]:
                     machines_by_exact_name.setdefault(machine["machine_name"], []).append(machine)
             auth_manager = getattr(db_manager, "auth_manager", None)
-            user_id = auth_manager.get_current_user_id() if auth_manager else 1
+            user_id = (
+                actor.get("user_id")
+                if actor and actor.get("user_id") is not None
+                else auth_manager.get_current_user_id() if auth_manager else 1
+            )
 
             for row_idx in range(2, ws.max_row + 1):
                 row_id = ws.cell(row_idx, 1).value
@@ -240,6 +246,26 @@ def import_manual_maintenance_from_excel(db_manager, folder_router=None, excel_p
                 )
                 new_id, stored_start_date = cur.fetchone()
                 inserted_ids.append(int(new_id))
+                audit_writer = getattr(db_manager, "_write_audit_entry", None)
+                if audit_writer:
+                    audit_writer(
+                        cur,
+                        "maintenance_create",
+                        f"Импортирована запись обслуживания из Excel #{new_id}",
+                        object_type="maintenance",
+                        object_id=new_id,
+                        inventory_number=machine["inventory_number"],
+                        object_name=machine["machine_name"],
+                        workshop_id=machine["workshop_id"],
+                        workshop_name=machine["workshop_name"],
+                        new_values={
+                            "issue_task": _excel_text(ws.cell(row_idx, 7).value),
+                            "start_date": stored_start_date,
+                            "end_date": end_date,
+                            "work_performed": _excel_text(ws.cell(row_idx, 8).value),
+                            "notes": _excel_text(ws.cell(row_idx, 9).value),
+                        },
+                    )
 
                 # Save original values for rollback recovery if DB commit fails.
                 changed_rows.append((row_idx, [ws.cell(row_idx, col).value for col in (1, 2, 3, 4, 5, 6)]))
@@ -265,11 +291,23 @@ def import_manual_maintenance_from_excel(db_manager, folder_router=None, excel_p
                     """,
                     (inserted_ids,),
                 )
-                conn.commit()
             else:
                 conn.rollback()
                 if workbook_changed:
                     workbook.save(target_file)
+
+            audit_writer = getattr(db_manager, "_write_audit_entry", None)
+            if audit_writer:
+                audit_writer(
+                    cur,
+                    "excel_import",
+                    f"Импорт записей из Excel: {len(inserted_ids)} записей",
+                    object_type="maintenance",
+                    new_values={"imported_count": len(inserted_ids)},
+                    result="warning" if warnings else "success",
+                    actor=actor,
+                )
+            conn.commit()
 
             return True, len(inserted_ids), warnings, (
                 f"Импортировано новых записей: {len(inserted_ids)}."

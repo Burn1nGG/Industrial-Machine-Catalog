@@ -333,6 +333,173 @@ class DatabaseManager:
         if not auth or not auth.is_admin():
             raise PermissionError("Просмотр журнала аудита доступен только администратору.")
 
+    def _require_equipment_analytics_access(self):
+        auth = getattr(self, "auth_manager", None)
+        if not auth or not auth.can_edit():
+            raise PermissionError("Аналитика оборудования доступна редакторам и администраторам.")
+
+    def get_equipment_analytics(self, date_from=None, date_to=None, period_granularity="week"):
+        """Return equipment and maintenance analytics for an editable user."""
+        self._require_equipment_analytics_access()
+        period_trunc = {
+            "day": "day",
+            "week": "week",
+            "month": "month",
+            "year": "year",
+        }.get(period_granularity)
+        if period_trunc is None:
+            raise ValueError("Недопустимый шаг группировки аналитики.")
+        conditions = ["mm.is_deleted = FALSE"]
+        params = []
+        if date_from:
+            conditions.append("mm.start_date >= %s::date")
+            params.append(date_from)
+        if date_to:
+            conditions.append("mm.start_date < (%s::date + INTERVAL '1 day')")
+            params.append(date_to)
+        maintenance_filter = " AND ".join(conditions)
+        issue_filter = "NULLIF(BTRIM(mm.issue_task), '') IS NOT NULL"
+        downtime = (
+            "GREATEST(EXTRACT(EPOCH FROM "
+            "(COALESCE(mm.end_date, CURRENT_TIMESTAMP) - mm.start_date)) / 86400.0, 0)"
+        )
+        conn = None
+        cur = None
+        try:
+            conn = self.get_connection()
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            cur.execute(
+                f"""
+                SELECT
+                    (SELECT COUNT(*) FROM equipment.machines) AS total_equipment,
+                    (SELECT COUNT(DISTINCT m.id)
+                     FROM equipment.machines m
+                    WHERE COALESCE(m.status, '') ILIKE %s
+                      OR COALESCE(m.status, '') ILIKE %s
+                        OR EXISTS (
+                            SELECT 1
+                            FROM equipment.machine_maintenance open_mm
+                            WHERE open_mm.machine_id = m.id
+                              AND open_mm.is_deleted = FALSE
+                              AND open_mm.end_date IS NULL
+                        )) AS current_repairs,
+                    COUNT(*) AS maintenance_count,
+                    COUNT(*) FILTER (WHERE {issue_filter}) AS fault_count,
+                    COALESCE(SUM({downtime}) FILTER (WHERE {issue_filter}), 0)
+                        AS total_downtime_days,
+                    COALESCE(AVG({downtime}) FILTER (WHERE {issue_filter}), 0)
+                        AS avg_downtime_days
+                FROM equipment.machine_maintenance mm
+                WHERE {maintenance_filter};
+                """,
+                ["%ремонт%", "%обслуживан%", *params],
+            )
+            summary = dict(cur.fetchone())
+
+            cur.execute(
+                f"""
+                SELECT date_trunc('{period_trunc}', mm.start_date)::date AS period,
+                       COUNT(*) AS maintenance_count,
+                       COUNT(*) FILTER (WHERE {issue_filter}) AS fault_count
+                FROM equipment.machine_maintenance mm
+                WHERE {maintenance_filter}
+                GROUP BY period
+                ORDER BY period
+                LIMIT 36;
+                """,
+                params,
+            )
+            by_period = [dict(row) for row in cur.fetchall()]
+
+            cur.execute(
+                f"""
+                SELECT m.id, m.inventory_number, m.machine_name,
+                       COALESCE(w.name, 'Без цеха') AS workshop_name,
+                       COUNT(mm.id) AS fault_count,
+                       COALESCE(SUM({downtime}), 0) AS downtime_days
+                FROM equipment.machine_maintenance mm
+                JOIN equipment.machines m ON m.id = mm.machine_id
+                LEFT JOIN equipment.workshops w ON w.id = m.workshop_id
+                WHERE {maintenance_filter} AND {issue_filter}
+                GROUP BY m.id, m.inventory_number, m.machine_name, w.name
+                ORDER BY fault_count DESC, downtime_days DESC, m.machine_name
+                LIMIT 20;
+                """,
+                params,
+            )
+            problem_machines = [dict(row) for row in cur.fetchall()]
+
+            cur.execute(
+                f"""
+                WITH issue_counts AS (
+                    SELECT LOWER(BTRIM(mm.issue_task)) AS issue_key,
+                           MAX(BTRIM(mm.issue_task)) AS issue_task,
+                           COUNT(*) AS fault_count
+                    FROM equipment.machine_maintenance mm
+                    WHERE {maintenance_filter} AND {issue_filter}
+                    GROUP BY LOWER(BTRIM(mm.issue_task))
+                ),
+                ranked_issues AS (
+                    SELECT issue_task, fault_count,
+                           ROW_NUMBER() OVER (ORDER BY fault_count DESC, issue_task) AS row_num
+                    FROM issue_counts
+                )
+                SELECT issue_task, fault_count
+                FROM ranked_issues
+                WHERE row_num <= 5
+                UNION ALL
+                SELECT 'Другие' AS issue_task, SUM(fault_count) AS fault_count
+                FROM ranked_issues
+                WHERE row_num > 5
+                HAVING SUM(fault_count) > 0
+                ORDER BY fault_count DESC;
+                """,
+                params,
+            )
+            frequent_issues = [dict(row) for row in cur.fetchall()]
+
+            workshop_conditions = ["mm.is_deleted = FALSE", issue_filter]
+            workshop_params = []
+            if date_from:
+                workshop_conditions.append("mm.start_date >= %s::date")
+                workshop_params.append(date_from)
+            if date_to:
+                workshop_conditions.append("mm.start_date < (%s::date + INTERVAL '1 day')")
+                workshop_params.append(date_to)
+            workshop_filter = " AND ".join(workshop_conditions)
+            cur.execute(
+                f"""
+                SELECT COALESCE(w.name, 'Без цеха') AS workshop_name,
+                       COUNT(DISTINCT m.id) AS equipment_count,
+                       COUNT(mm.id) AS fault_count,
+                       ROUND(COUNT(mm.id)::numeric / NULLIF(COUNT(DISTINCT m.id), 0), 2)
+                           AS faults_per_machine,
+                       COALESCE(SUM({downtime}), 0) AS downtime_days
+                FROM equipment.machines m
+                LEFT JOIN equipment.workshops w ON w.id = m.workshop_id
+                LEFT JOIN equipment.machine_maintenance mm
+                    ON mm.machine_id = m.id AND {workshop_filter}
+                GROUP BY w.id, w.name
+                ORDER BY fault_count DESC, workshop_name;
+                """,
+                workshop_params,
+            )
+            by_workshop = [dict(row) for row in cur.fetchall()]
+            return {
+                "summary": summary,
+                "by_period": by_period,
+                "problem_machines": problem_machines,
+                "frequent_issues": frequent_issues,
+                "by_workshop": by_workshop,
+            }
+        except psycopg2.Error as exc:
+            raise RuntimeError(f"Ошибка загрузки аналитики оборудования: {safe_str_err(exc)}") from exc
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
+
     @staticmethod
     def _audit_filters(filters):
         conditions = []

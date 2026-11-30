@@ -91,6 +91,12 @@ QPushButton#SidebarNavButton:checked {
     padding: 14px;
 }
 
+QWidget#AnalyticsMetricCard {
+    background-color: #1E293B;
+    border: 1px solid #334155;
+    border-radius: 8px;
+}
+
 #FilterTitle {
     font-size: 13px;
     font-weight: 600;

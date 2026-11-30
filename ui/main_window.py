@@ -16,6 +16,7 @@ from ui.db_settings_dialog import DBSettingsDialog
 from ui.detail_card_dialog import DetailCardDialog
 from ui.all_maintenance_dialog import AllMaintenanceDialog
 from ui.activity_dashboard import ActivityDashboard
+from ui.equipment_analytics_dialog import EquipmentAnalyticsPage
 from ui.login_dialog import LoginDialog
 from ui.dialog_utils import ask_yes_cancel
 from ui.styles import get_stylesheet
@@ -120,6 +121,7 @@ class MainWindow(QMainWindow):
         self._sidebar_collapsed = self._settings.value("sidebar_collapsed", False, type=bool)
         self.maintenance_page = None
         self.audit_page = None
+        self.analytics_page = None
 
         self.equipment_list = []
         self._sort_columns = list(DEFAULT_SORT_COLUMNS)
@@ -175,6 +177,10 @@ class MainWindow(QMainWindow):
         self.btn_nav_maintenance.clicked.connect(self._navigate_to_maintenance)
         self.sidebar_layout.addWidget(self.btn_nav_catalog)
         self.sidebar_layout.addWidget(self.btn_nav_maintenance)
+        self.btn_nav_analytics = self._create_nav_button("▥", "Аналитика оборудования")
+        self.btn_nav_analytics.setVisible(False)
+        self.btn_nav_analytics.clicked.connect(self.open_equipment_analytics)
+        self.sidebar_layout.addWidget(self.btn_nav_analytics)
         self.btn_nav_audit = self._create_nav_button("▤", "Активность пользователей")
         self.btn_nav_audit.setVisible(False)
         self.btn_nav_audit.clicked.connect(self._navigate_to_audit)
@@ -402,6 +408,23 @@ class MainWindow(QMainWindow):
         self.content_stack.setCurrentWidget(self.audit_page)
         self.btn_nav_audit.setChecked(True)
 
+    def open_equipment_analytics(self):
+        auth = getattr(self.db_manager, "auth_manager", None)
+        if not auth or not auth.can_edit():
+            return
+        if self.analytics_page is None:
+            self.analytics_page = EquipmentAnalyticsPage(
+                self.db_manager,
+                self.content_stack,
+                theme=self._theme,
+            )
+            self.analytics_page.close_requested.connect(self._navigate_to_catalog)
+            self.content_stack.addWidget(self.analytics_page)
+        else:
+            self.analytics_page.refresh_data()
+        self.content_stack.setCurrentWidget(self.analytics_page)
+        self.btn_nav_analytics.setChecked(True)
+
     def _navigate_to_settings(self):
         self.open_settings_dialog()
         self._navigate_to_catalog()
@@ -421,6 +444,7 @@ class MainWindow(QMainWindow):
         for button, icon, label in (
             (self.btn_nav_catalog, "▦", "Каталог"),
             (self.btn_nav_maintenance, "🛠", "История обслуживания"),
+            (self.btn_nav_analytics, "▥", "Аналитика оборудования"),
             (self.btn_nav_audit, "▤", "Активность пользователей"),
             (self.btn_nav_settings, "⚙", "Настройки"),
         ):
@@ -442,6 +466,8 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(get_stylesheet(self._theme))
         if self.audit_page is not None:
             self.audit_page.set_theme(self._theme)
+        if self.analytics_page is not None:
+            self.analytics_page.set_theme(self._theme)
         self._apply_sidebar_state()
 
     def _update_theme_button(self):
@@ -831,8 +857,16 @@ class MainWindow(QMainWindow):
     def on_user_changed(self, user):
         auth = getattr(self.db_manager, "auth_manager", None)
         is_admin = bool(auth and auth.is_admin())
+        can_edit = bool(auth and auth.can_edit())
         self.btn_add_machine.setVisible(is_admin)
+        self.btn_nav_analytics.setVisible(can_edit)
         self.btn_nav_audit.setVisible(is_admin)
+        if (
+            not can_edit
+            and self.analytics_page is not None
+            and self.content_stack.currentWidget() is self.analytics_page
+        ):
+            self._navigate_to_catalog()
         if not is_admin and self.audit_page is not None and self.content_stack.currentWidget() is self.audit_page:
             self._navigate_to_catalog()
 

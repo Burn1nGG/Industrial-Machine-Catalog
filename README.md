@@ -56,68 +56,6 @@ equipment_catalog/
 └── tests/                          # Автотесты pytest
 ```
 
-## Подготовка окружения
-
-### 1. Установите PostgreSQL
-
-Создайте базу данных, например `equipbase`, и учетную запись с правами на создание объектов.
-
-### 2. Создайте виртуальное окружение
-
-```powershell
-py -3.10 -m venv .venv
-.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install PySide6 psycopg2-binary openpyxl keyring pyinstaller pytest
-```
-
-### 3. Настройте подключение
-
-Основные параметры находятся в `config.json`:
-
-```json
-{
-  "db": {
-    "host": "localhost",
-    "port": 5432,
-    "dbname": "equipbase",
-    "user": "metz"
-  },
-  "storage": {
-    "network_drive_path": "S:\\New Archive",
-    "unc_path": "\\\\Synology_DS423\\Share_folder",
-    "unc_path_alt": "\\\\100.76.39.21\\Share_folder",
-    "unc_path_ip": "\\\\192.168.1.68\\Share_folder",
-    "fallback_local_path": "",
-    "path_mode": 1
-  }
-}
-```
-
-Пароль не хранится в `config.json`. При запуске из исходников он сохраняется в Windows Credential Manager после настройки в окне приложения.
-
-### 4. Инициализируйте базу данных
-
-Укажите параметры подключения в `config.json` и выполните:
-
-```powershell
-python database\init_db.py
-```
-
-Скрипт создаст схему `equipment`, таблицы станков, цехов, характеристик компьютеров, обслуживания и пользователей, а также представление `equipment.v_machines_full`.
-
-При необходимости добавьте пользователей в таблицу `equipment.users`. Пароль должен быть сохранен как SHA-256 хеш. Роли:
-
-- `viewer` — просмотр;
-- `editor` — просмотр и редактирование;
-- `admin` — полный административный доступ.
-
-## Запуск
-
-```powershell
-python main.py
-```
-
 При первом запуске откройте `Настройки`, проверьте параметры PostgreSQL и сетевого хранилища. Пароль базы данных вводится отдельно и сохраняется только в Credential Manager.
 
 ## Тестирование

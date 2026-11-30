@@ -5,9 +5,9 @@ import re
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QLineEdit, QComboBox, QPushButton, QTableWidget, QTableWidgetItem,
-    QHeaderView, QFrame, QMessageBox, QStatusBar
+    QHeaderView, QFrame, QMessageBox, QStatusBar, QButtonGroup, QStackedWidget
 )
-from PySide6.QtCore import Qt, QSize, QTimer, QRunnable, QThreadPool, QObject, Signal
+from PySide6.QtCore import Qt, QSize, QTimer, QRunnable, QThreadPool, QObject, Signal, QSettings
 from PySide6.QtGui import QFont
 
 from db_manager import DatabaseManager
@@ -17,7 +17,7 @@ from ui.detail_card_dialog import DetailCardDialog
 from ui.all_maintenance_dialog import AllMaintenanceDialog
 from ui.login_dialog import LoginDialog
 from ui.dialog_utils import ask_yes_cancel
-from ui.styles import STYLESHEET
+from ui.styles import get_stylesheet
 from excel_sync_manager import (
     import_manual_maintenance_from_excel,
     retry_failed_sync,
@@ -102,13 +102,17 @@ class MainWindow(QMainWindow):
         self._excel_sync_pool.setMaxThreadCount(1)
         self._excel_sync_tasks = []
         self._opening_equipment_card = False
+        self._settings = QSettings("Industrial Systems", "Industrial Equipment Catalog")
+        self._theme = self._settings.value("theme", "dark")
+        self._sidebar_collapsed = self._settings.value("sidebar_collapsed", False, type=bool)
+        self.maintenance_page = None
 
         self.equipment_list = []
         self._sort_columns = list(DEFAULT_SORT_COLUMNS)
         self._sync_legacy_sort_attrs()
         
         # Apply Modern QSS Styling
-        self.setStyleSheet(STYLESHEET)
+        self.setStyleSheet(get_stylesheet(self._theme))
         
         self.init_ui()
         self.load_workshops()
@@ -118,7 +122,59 @@ class MainWindow(QMainWindow):
     def init_ui(self):
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
-        main_layout = QVBoxLayout(central_widget)
+        root_layout = QHBoxLayout(central_widget)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        self.sidebar = QFrame()
+        self.sidebar.setObjectName("SidebarFrame")
+        self.sidebar_layout = QVBoxLayout(self.sidebar)
+        self.sidebar_layout.setContentsMargins(10, 12, 10, 12)
+        self.sidebar_layout.setSpacing(8)
+
+        brand_layout = QHBoxLayout()
+        brand_layout.setSpacing(8)
+        self.btn_sidebar_toggle = QPushButton("☰")
+        self.btn_sidebar_toggle.setObjectName("SidebarToggle")
+        self.btn_sidebar_toggle.setFixedSize(40, 40)
+        self.btn_sidebar_toggle.setToolTip("Свернуть или развернуть меню")
+        self.btn_sidebar_toggle.clicked.connect(self.toggle_sidebar)
+        self.logo_label = QLabel("⚙")
+        self.logo_label.setObjectName("SidebarLogo")
+        self.logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.logo_label.setFixedSize(36, 36)
+        self.brand_label = QLabel("Каталог оборудования")
+        self.brand_label.setObjectName("SidebarBrand")
+        self.brand_label.setWordWrap(True)
+        brand_layout.addWidget(self.btn_sidebar_toggle)
+        brand_layout.addWidget(self.logo_label)
+        brand_layout.addWidget(self.brand_label, 1)
+        self.sidebar_layout.addLayout(brand_layout)
+
+        self.nav_group = QButtonGroup(self)
+        self.nav_group.setExclusive(True)
+        self.btn_nav_catalog = self._create_nav_button("▦", "Каталог")
+        self.btn_nav_catalog.setChecked(True)
+        self.btn_nav_catalog.clicked.connect(self._navigate_to_catalog)
+        self.btn_nav_maintenance = self._create_nav_button("🛠", "История обслуживания")
+        self.btn_all_maint = self.btn_nav_maintenance
+        self.btn_nav_maintenance.clicked.connect(self._navigate_to_maintenance)
+        self.sidebar_layout.addWidget(self.btn_nav_catalog)
+        self.sidebar_layout.addWidget(self.btn_nav_maintenance)
+        self.sidebar_layout.addStretch()
+
+        self.btn_nav_settings = self._create_nav_button("⚙", "Настройки")
+        self.btn_nav_settings.clicked.connect(self._navigate_to_settings)
+        self.sidebar_layout.addWidget(self.btn_nav_settings)
+        self.btn_theme = QPushButton()
+        self.btn_theme.setObjectName("ThemeButton")
+        self.btn_theme.clicked.connect(self.toggle_theme)
+        self.sidebar_layout.addWidget(self.btn_theme)
+        root_layout.addWidget(self.sidebar)
+
+        content_widget = QWidget()
+        root_layout.addWidget(content_widget, 1)
+        main_layout = QVBoxLayout(content_widget)
         main_layout.setContentsMargins(8, 8, 8, 8)
         main_layout.setSpacing(6)
 
@@ -137,15 +193,6 @@ class MainWindow(QMainWindow):
         self.db_status_pill.setFixedHeight(26)
         header_layout.addWidget(self.db_status_pill)
 
-        # Enterprise Maintenance Log Button
-        self.btn_all_maint = QPushButton("🛠 История обслуживания")
-        self.btn_all_maint.setObjectName("CardButton")
-        self.btn_all_maint.setFixedHeight(28)
-        self.btn_all_maint.setStyleSheet("font-size: 12px; padding: 4px 12px;")
-        self.btn_all_maint.setToolTip("Открыть сводный журнал обслуживания и неисправностей всего оборудования")
-        self.btn_all_maint.clicked.connect(self.open_all_maintenance_dialog)
-        header_layout.addWidget(self.btn_all_maint)
-
         self.btn_excel_sync = QPushButton("🔄 Синхронизация")
         self.btn_excel_sync.setObjectName("CardButton")
         self.btn_excel_sync.setFixedHeight(28)
@@ -162,14 +209,6 @@ class MainWindow(QMainWindow):
         self.btn_add_machine.clicked.connect(self.add_new_equipment)
         self.btn_add_machine.setVisible(False)
         header_layout.addWidget(self.btn_add_machine)
-
-        # DB Settings Button
-        self.btn_settings = QPushButton("⚙ Настройки")
-        self.btn_settings.setObjectName("SettingsButton")
-        self.btn_settings.setFixedHeight(28)
-        self.btn_settings.setStyleSheet("font-size: 12px; padding: 4px 12px;")
-        self.btn_settings.clicked.connect(self.open_settings_dialog)
-        header_layout.addWidget(self.btn_settings)
 
         # Role & User Status Pill
         self.auth_status_pill = QLabel("👁 Только чтение")
@@ -192,6 +231,12 @@ class MainWindow(QMainWindow):
         main_layout.addWidget(header_frame)
 
         # ---------------- 2. COMPACT SEARCH FILTERS ROW ----------------
+        self.content_stack = QStackedWidget()
+        self.catalog_page = QWidget()
+        catalog_layout = QVBoxLayout(self.catalog_page)
+        catalog_layout.setContentsMargins(0, 0, 0, 0)
+        catalog_layout.setSpacing(6)
+
         filter_frame = QFrame()
         filter_frame.setObjectName("FilterFrame")
         filter_layout = QHBoxLayout(filter_frame)
@@ -239,7 +284,7 @@ class MainWindow(QMainWindow):
         self.btn_reset.clicked.connect(self.on_reset)
         filter_layout.addWidget(self.btn_reset)
 
-        main_layout.addWidget(filter_frame)
+        catalog_layout.addWidget(filter_frame)
 
         # ---------------- 3. HIGH-DENSITY RESULTS TABLE ----------------
         results_frame = QFrame()
@@ -295,12 +340,74 @@ class MainWindow(QMainWindow):
         header.setSortIndicatorShown(False)
 
         results_layout.addWidget(self.table)
-        main_layout.addWidget(results_frame, 1)
+        catalog_layout.addWidget(results_frame, 1)
+        self.content_stack.addWidget(self.catalog_page)
+        main_layout.addWidget(self.content_stack, 1)
 
         # ---------------- 4. STATUS BAR ----------------
         self.status_bar = QStatusBar()
         self.setStatusBar(self.status_bar)
         self.update_status_bar("Готово к работе.")
+        self._apply_sidebar_state()
+        self._update_theme_button()
+
+    def _create_nav_button(self, icon, label):
+        button = QPushButton(f"{icon} {label}")
+        button.setObjectName("SidebarNavButton")
+        button.setCheckable(True)
+        button.setMinimumHeight(42)
+        button.setToolTip(label)
+        self.nav_group.addButton(button)
+        return button
+
+    def _navigate_to_catalog(self):
+        self.content_stack.setCurrentWidget(self.catalog_page)
+        self.btn_nav_catalog.setChecked(True)
+
+    def _navigate_to_maintenance(self):
+        self.open_all_maintenance_dialog()
+
+    def _navigate_to_settings(self):
+        self.open_settings_dialog()
+        self._navigate_to_catalog()
+
+    def toggle_sidebar(self):
+        self._sidebar_collapsed = not self._sidebar_collapsed
+        self._settings.setValue("sidebar_collapsed", self._sidebar_collapsed)
+        self._apply_sidebar_state()
+
+    def _apply_sidebar_state(self):
+        collapsed = self._sidebar_collapsed
+        self.sidebar.setFixedWidth(68 if collapsed else 236)
+        self.sidebar_layout.setContentsMargins(4 if collapsed else 10, 12, 4 if collapsed else 10, 12)
+        self.btn_sidebar_toggle.setFixedSize(28 if collapsed else 40, 40)
+        self.logo_label.setFixedSize(24 if collapsed else 36, 24 if collapsed else 36)
+        self.brand_label.setVisible(not collapsed)
+        for button, icon, label in (
+            (self.btn_nav_catalog, "▦", "Каталог"),
+            (self.btn_nav_maintenance, "🛠", "История обслуживания"),
+            (self.btn_nav_settings, "⚙", "Настройки"),
+        ):
+            button.setText(icon if collapsed else f"{icon} {label}")
+            button.setToolTip(label if collapsed else "")
+            button.setStyleSheet("text-align: center; padding: 8px 0;" if collapsed else "")
+        self.btn_theme.setText(
+            ("☀" if self._theme == "dark" else "☾")
+            if collapsed
+            else ("☀  Светлая тема" if self._theme == "dark" else "☾  Тёмная тема")
+        )
+        self.btn_theme.setToolTip(
+            "Переключить на светлую тему" if self._theme == "dark" else "Переключить на тёмную тему"
+        )
+
+    def toggle_theme(self):
+        self._theme = "light" if self._theme == "dark" else "dark"
+        self._settings.setValue("theme", self._theme)
+        self.setStyleSheet(get_stylesheet(self._theme))
+        self._apply_sidebar_state()
+
+    def _update_theme_button(self):
+        self._apply_sidebar_state()
 
     def load_workshops(self):
         """Загрузка списка цехов из базы данных в ComboBox."""
@@ -704,10 +811,20 @@ class MainWindow(QMainWindow):
         self.btn_auth.style().polish(self.btn_auth)
 
     def open_all_maintenance_dialog(self):
-        dialog = AllMaintenanceDialog(self.db_manager, self.folder_router, self)
-        dialog.setWindowState(Qt.WindowState.WindowMaximized)
-        dialog.exec()
-        self.on_search()
+        if self.maintenance_page is None:
+            self.maintenance_page = AllMaintenanceDialog(
+                self.db_manager,
+                self.folder_router,
+                self.content_stack,
+                embedded=True,
+            )
+            self.maintenance_page.close_requested.connect(self._navigate_to_catalog)
+            self.content_stack.addWidget(self.maintenance_page)
+        else:
+            self.maintenance_page.on_search()
+
+        self.content_stack.setCurrentWidget(self.maintenance_page)
+        self.btn_nav_maintenance.setChecked(True)
 
     def on_excel_sync_clicked(self):
         auth = getattr(self.db_manager, "auth_manager", None)

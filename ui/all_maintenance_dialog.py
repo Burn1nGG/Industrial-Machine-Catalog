@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QComboBox, QPushButton, QTableWidget, QTableWidgetItem,
     QHeaderView, QFrame, QMessageBox, QTextEdit, QFileDialog, QSplitter
 )
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont
 
 from ui.detail_card_dialog import DetailCardDialog
@@ -31,41 +31,16 @@ MAINT_TABLE_COLUMNS = [
     {"title": "Действия", "width": 140, "sortable": False, "fixed": True},
 ]
 
-COMPACT_TABLE_STYLE = """
-QTableWidget#MaintCompactTable {
-    background-color: #0F172A;
-    border: 1px solid #334155;
-    gridline-color: #1E293B;
-    border-radius: 4px;
-    font-size: 11px;
-}
-QTableWidget#MaintCompactTable::item {
-    padding: 2px 4px;
-    border-bottom: 1px solid #1E293B;
-    font-size: 11px;
-}
-QTableWidget#MaintCompactTable::item:selected {
-    background-color: #1E293B;
-    color: #38BDF8;
-}
-QTableWidget#MaintCompactTable QHeaderView::section {
-    background-color: #1E293B;
-    color: #94A3B8;
-    padding: 3px 6px;
-    font-size: 11px;
-    font-weight: 600;
-    border: none;
-    border-right: 1px solid #334155;
-    border-bottom: 2px solid #334155;
-}
-"""
-
-
 class AllMaintenanceDialog(QDialog):
-    def __init__(self, db_manager, folder_router, parent=None):
+    close_requested = Signal()
+
+    def __init__(self, db_manager, folder_router, parent=None, embedded=False):
         super().__init__(parent)
         self.db_manager = db_manager
         self.folder_router = folder_router
+        self.embedded = embedded
+        if self.embedded:
+            self.setWindowFlags(Qt.WindowType.Widget)
 
         self.setWindowTitle("Журнал обслуживания и неисправностей оборудования")
         self.resize(1320, 820)
@@ -166,7 +141,10 @@ class AllMaintenanceDialog(QDialog):
         self.btn_close_top.setObjectName("ResetButton")
         self.btn_close_top.setFixedHeight(28)
         self.btn_close_top.setStyleSheet("font-size: 12px; padding: 4px 10px;")
-        self.btn_close_top.clicked.connect(self.accept)
+        if self.embedded:
+            self.btn_close_top.clicked.connect(self.close_requested.emit)
+        else:
+            self.btn_close_top.clicked.connect(self.accept)
         filter_layout.addWidget(self.btn_close_top)
 
         main_layout.addWidget(filter_frame)
@@ -198,7 +176,6 @@ class AllMaintenanceDialog(QDialog):
         # Table Widget: High-density, smaller font, compact rows
         self.table = QTableWidget()
         self.table.setObjectName("MaintCompactTable")
-        self.table.setStyleSheet(COMPACT_TABLE_STYLE)
         self.table.setColumnCount(len(MAINT_TABLE_COLUMNS))
 
         tbl_font = QFont()
@@ -353,6 +330,12 @@ class AllMaintenanceDialog(QDialog):
         auth = getattr(self.db_manager, 'auth_manager', None)
         if auth and hasattr(auth, 'user_changed'):
             auth.user_changed.connect(self.apply_permissions)
+
+    def reject(self):
+        if self.embedded:
+            self.close_requested.emit()
+            return
+        super().reject()
 
     def apply_permissions(self):
         """Ограничение редактирования и удаления для пользователей в режиме только для чтения."""

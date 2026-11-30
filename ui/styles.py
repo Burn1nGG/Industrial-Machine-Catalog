@@ -12,6 +12,52 @@ QWidget {
     font-size: 13px;
 }
 
+#SidebarFrame {
+    background-color: #090D16;
+    border-right: 1px solid #334155;
+}
+
+#SidebarLogo {
+    background-color: #0284C7;
+    color: #FFFFFF;
+    border-radius: 8px;
+    font-size: 20px;
+    font-weight: bold;
+}
+
+#SidebarBrand {
+    color: #F1F5F9;
+    font-size: 13px;
+    font-weight: bold;
+}
+
+QPushButton#SidebarToggle, QPushButton#SidebarNavButton, QPushButton#ThemeButton {
+    background-color: transparent;
+    color: #CBD5E1;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    font-size: 13px;
+    padding: 8px 10px;
+    text-align: left;
+}
+
+QPushButton#SidebarToggle {
+    color: #94A3B8;
+    font-size: 18px;
+    padding: 0;
+}
+
+QPushButton#SidebarToggle:hover, QPushButton#SidebarNavButton:hover, QPushButton#ThemeButton:hover {
+    background-color: #1E293B;
+    color: #F8FAFC;
+}
+
+QPushButton#SidebarNavButton:checked {
+    background-color: #0C4A6E;
+    color: #7DD3FC;
+    border-color: #0284C7;
+}
+
 /* --- HEADER BAR --- */
 #HeaderFrame {
     background-color: #1E293B;
@@ -456,4 +502,37 @@ QPushButton#PhotoActionButton:hover {
     border-color: #38BDF8;
 }
 """
+
+LIGHT_COLOR_MAP = {
+    "#0F172A": "#F8FAFC",
+    "#1E293B": "#FFFFFF",
+    "#334155": "#CBD5E1",
+    "#475569": "#64748B",
+    "#64748B": "#475569",
+    "#94A3B8": "#475569",
+    "#CBD5E1": "#334155",
+    "#F1F5F9": "#0F172A",
+    "#F8FAFC": "#0F172A",
+    "#090D16": "#E2E8F0",
+    "#070B14": "#F1F5F9",
+    "#0B1120": "#F1F5F9",
+    "#162032": "#FFFFFF",
+    "#161F33": "#E2E8F0",
+    "#273549": "#E2E8F0",
+    "#0C4A6E": "#E0F2FE",
+    "#7DD3FC": "#0369A1",
+}
+
+
+def get_stylesheet(theme="dark"):
+    """Return the application stylesheet for the requested color theme."""
+    if theme == "light":
+        import re
+
+        return re.sub(
+            r"#[0-9A-Fa-f]{6}",
+            lambda match: LIGHT_COLOR_MAP.get(match.group(0).upper(), match.group(0)),
+            STYLESHEET,
+        )
+    return STYLESHEET
 

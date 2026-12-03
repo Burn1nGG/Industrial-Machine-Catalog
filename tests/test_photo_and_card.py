@@ -7,6 +7,7 @@ import tempfile
 import shutil
 from PySide6.QtCore import QEvent, QObject
 from PySide6.QtWidgets import QApplication, QPushButton
+from unittest.mock import patch
 from folder_router import FolderRouter
 from ui.detail_card_dialog import DetailCardDialog, ImageViewerDialog
 
@@ -29,6 +30,8 @@ class TopLevelButtonShowTracker(QObject):
 class MockDbManager:
     def __init__(self):
         self.config = {"storage": {}, "db": {}}
+        self.documents = []
+        self.backups = []
 
     def get_workshops(self):
         return [
@@ -37,7 +40,31 @@ class MockDbManager:
         ]
 
     def get_equipment_docs(self, eq_id):
-        return []
+        return list(self.documents)
+
+    def add_equipment_doc(self, equipment_id, title, doc_type, file_path):
+        doc_id = len(self.documents) + 1
+        self.documents.append({
+            "id": doc_id,
+            "title": title,
+            "doc_type": doc_type,
+            "file_path_or_url": file_path,
+        })
+        return True, "Документ добавлен.", doc_id
+
+    def delete_equipment_doc(self, equipment_id, doc_id):
+        self.documents = [doc for doc in self.documents if doc["id"] != int(doc_id)]
+        return True, "Ссылка удалена."
+
+    def get_equipment_backups(self, equipment_id):
+        return list(self.backups)
+
+    def save_equipment_backup(self, data):
+        self.backups.append(dict(data))
+        return True, "Данные резервной копии сохранены.", data.get("id") or 1
+
+    def delete_equipment_backup(self, equipment_id, backup_id):
+        return True, "Запись удалена."
 
     def get_machine_maintenance(self, machine_id):
         return []
@@ -144,6 +171,148 @@ class TestPhotoAndDetailCard(unittest.TestCase):
         # Ensure viewer dialog can be instantiated
         viewer = ImageViewerDialog("test.jpg", "Станок", "1895", self.router, dlg)
         self.assertIsNotNone(viewer)
+
+    def test_document_browse_file_is_copied_into_shared_machine_folder(self):
+        eq = {
+            "id": 10,
+            "inventory_number": "1234",
+            "name": "Фрезерный станок",
+            "workshop_name": "Цех 01",
+            "sub_folder": "Цех 01/1234_Фрезерный станок",
+        }
+        source_path = os.path.join(self.temp_dir, "manual.pdf")
+        with open(source_path, "wb") as file_obj:
+            file_obj.write(b"manual")
+
+        dlg = DetailCardDialog(eq, self.db, self.router)
+        try:
+            dlg.doc_category_combo.setCurrentIndex(1)
+            dlg.doc_title_input.setText("Руководство")
+            dlg.doc_path_input.setText(source_path)
+            with patch("ui.detail_card_dialog.QMessageBox.information"):
+                dlg.on_add_document()
+
+            self.assertEqual(len(self.db.documents), 1)
+            stored_path = self.db.documents[0]["file_path_or_url"]
+            self.assertTrue(os.path.isfile(stored_path))
+            self.assertEqual(
+                os.path.basename(os.path.dirname(stored_path)),
+                "operation_manuals",
+            )
+            with open(stored_path, "rb") as file_obj:
+                self.assertEqual(file_obj.read(), b"manual")
+        finally:
+            dlg.close()
+            if dlg._photo_thread:
+                dlg._photo_thread.wait()
+
+    def test_existing_machine_folder_document_is_registered_without_copy(self):
+        relative_folder = "Цех 01/1234_Фрезерный станок"
+        machine_folder = os.path.join(self.temp_dir, *relative_folder.split("/"))
+        os.makedirs(machine_folder, exist_ok=True)
+        source_path = os.path.join(machine_folder, "manual.pdf")
+        with open(source_path, "wb") as file_obj:
+            file_obj.write(b"server manual")
+        eq = {
+            "id": 10,
+            "inventory_number": "1234",
+            "name": "Фрезерный станок",
+            "workshop_name": "Цех 01",
+            "sub_folder": relative_folder,
+        }
+
+        dlg = DetailCardDialog(eq, self.db, self.router)
+        try:
+            dlg.doc_path_input.setText(source_path)
+            with patch("ui.detail_card_dialog.QMessageBox.information"):
+                dlg.on_add_document()
+
+            self.assertEqual(self.db.documents[0]["file_path_or_url"], os.path.normpath(source_path))
+            self.assertFalse(os.path.isdir(os.path.join(machine_folder, "Документация")))
+        finally:
+            dlg.close()
+            if dlg._photo_thread:
+                dlg._photo_thread.wait()
+
+    def test_document_browser_starts_in_machine_folder(self):
+        relative_folder = "Цех 01/1234_Фрезерный станок"
+        machine_folder = os.path.join(self.temp_dir, *relative_folder.split("/"))
+        os.makedirs(machine_folder, exist_ok=True)
+        selected_path = os.path.join(machine_folder, "manual.pdf")
+        eq = {
+            "id": 10,
+            "inventory_number": "1234",
+            "name": "Фрезерный станок",
+            "workshop_name": "Цех 01",
+            "sub_folder": relative_folder,
+        }
+
+        dlg = DetailCardDialog(eq, self.db, self.router)
+        try:
+            with patch(
+                "ui.detail_card_dialog.QFileDialog.getOpenFileName",
+                return_value=(selected_path, "Все файлы (*.*)"),
+            ) as file_dialog:
+                dlg.on_browse_document()
+
+            self.assertEqual(
+                os.path.normcase(os.path.normpath(file_dialog.call_args.args[2])),
+                os.path.normcase(os.path.normpath(machine_folder)),
+            )
+            self.assertEqual(dlg.doc_path_input.text(), selected_path)
+        finally:
+            dlg.close()
+            if dlg._photo_thread:
+                dlg._photo_thread.wait()
+
+    def test_document_copy_rejects_equipment_path_outside_archive(self):
+        outside = tempfile.mkdtemp()
+        try:
+            eq = {
+                "id": 10,
+                "inventory_number": "1234",
+                "name": "Фрезерный станок",
+                "workshop_name": "Цех 01",
+                "sub_folder": outside,
+            }
+            dlg = DetailCardDialog(eq, self.db, self.router)
+            try:
+                with self.assertRaises(OSError):
+                    dlg._get_shared_equipment_folder()
+            finally:
+                dlg.close()
+                if dlg._photo_thread:
+                    dlg._photo_thread.wait()
+        finally:
+            shutil.rmtree(outside, ignore_errors=True)
+
+    def test_backup_record_form_saves_selected_fields(self):
+        eq = {
+            "id": 10,
+            "inventory_number": "1234",
+            "name": "Фрезерный станок",
+            "workshop_name": "Цех 01",
+            "sub_folder": "Цех 01/1234_Фрезерный станок",
+        }
+        dlg = DetailCardDialog(eq, self.db, self.router)
+        try:
+            dlg.backup_type_input.setText("Полный образ диска")
+            dlg.backup_software_input.setText("Clonezilla")
+            dlg.backup_path_input.setText(self.temp_dir)
+            dlg.backup_verified_check.setChecked(True)
+            dlg.backup_state_combo.setCurrentText("Проверен")
+            with patch("ui.detail_card_dialog.QMessageBox.information"):
+                dlg.on_save_backup()
+            self.assertEqual(len(self.db.backups), 1)
+            self.assertEqual(self.db.backups[0]["image_type"], "Полный образ диска")
+            self.assertEqual(self.db.backups[0]["software_name"], "Clonezilla")
+            self.assertEqual(self.db.backups[0]["storage_path"], self.temp_dir)
+            self.assertEqual(self.db.backups[0]["state"], "Проверен")
+            self.assertIsNotNone(self.db.backups[0]["last_verified_at"])
+        finally:
+            dlg.close()
+            if dlg._photo_thread:
+                dlg._photo_thread.wait()
 
     def test_existing_equipment_buttons_are_not_shown_as_top_level_windows(self):
         eq = {

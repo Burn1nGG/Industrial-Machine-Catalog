@@ -255,3 +255,42 @@ CREATE INDEX IF NOT EXISTS idx_audit_log_event_time
 CREATE INDEX IF NOT EXISTS idx_audit_log_machine
     ON equipment.audit_log (workshop_id, inventory_number, occurred_at DESC);
 
+
+-- ============================================================
+-- 10. Документация и резервные копии оборудования
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS equipment.equipment_docs (
+    id BIGSERIAL PRIMARY KEY,
+    equipment_id BIGINT NOT NULL
+        REFERENCES equipment.machines(id) ON DELETE CASCADE,
+    title VARCHAR(255) NOT NULL,
+    doc_type VARCHAR(100) NOT NULL,
+    file_path_or_url TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_equipment_docs_equipment_type
+    ON equipment.equipment_docs (equipment_id, doc_type);
+
+CREATE TABLE IF NOT EXISTS equipment.machine_backups (
+    id BIGSERIAL PRIMARY KEY,
+    equipment_id BIGINT NOT NULL
+        REFERENCES equipment.machines(id) ON DELETE CASCADE,
+    image_available BOOLEAN NOT NULL DEFAULT TRUE,
+    backup_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    image_type VARCHAR(150),
+    software_name VARCHAR(150),
+    storage_path TEXT,
+    last_verified_at DATE,
+    state VARCHAR(40) NOT NULL DEFAULT 'Не проверен',
+    notes TEXT,
+    updated_by_user_id BIGINT
+        REFERENCES equipment.users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_machine_backups_equipment_date
+    ON equipment.machine_backups (equipment_id, backup_date DESC, id DESC);
+

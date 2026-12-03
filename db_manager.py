@@ -929,24 +929,333 @@ class DatabaseManager:
             self.connection_failed_before = False
             return []
 
+    def _require_equipment_editor(self):
+        auth = getattr(self, "auth_manager", None)
+        if not auth or not auth.can_edit():
+            raise PermissionError("Изменение документации доступно редакторам и администраторам.")
+
+    @staticmethod
+    def _equipment_subrecord_context(cursor, equipment_id):
+        cursor.execute(
+            """
+            SELECT m.inventory_number, m.machine_name, m.workshop_id, w.name AS workshop_name
+            FROM equipment.machines m
+            LEFT JOIN equipment.workshops w ON w.id = m.workshop_id
+            WHERE m.id = %s;
+            """,
+            (equipment_id,),
+        )
+        return cursor.fetchone()
+
+    @staticmethod
+    def _context_value(context, index, key):
+        return context.get(key) if hasattr(context, "get") else context[index]
+
     def get_equipment_docs(self, equipment_id):
-        """Возвращает прикрепленные документы, если таблица доступна."""
+        """Return documentation rows for one machine."""
+        conn = None
+        cur = None
         try:
             conn = self.get_connection()
             cur = conn.cursor(cursor_factory=RealDictCursor)
-            cur.execute("SELECT to_regclass('equipment.equipment_docs') AS tbl")
-            res = cur.fetchone()
-            if not res or not res.get('tbl'):
+            cur.execute(
+                """
+                SELECT id, title, doc_type, file_path_or_url
+                FROM equipment.equipment_docs
+                WHERE equipment_id = %s
+                ORDER BY doc_type, title, id;
+                """,
+                (int(equipment_id),),
+            )
+            return [dict(row) for row in cur.fetchall()]
+        except psycopg2.Error as exc:
+            raise RuntimeError(f"Ошибка загрузки документации станка: {safe_str_err(exc)}") from exc
+        finally:
+            if cur:
                 cur.close()
+            if conn:
                 conn.close()
-                return []
-            cur.execute("SELECT id, title, doc_type, file_path_or_url FROM equipment.equipment_docs WHERE equipment_id = %s;", (int(equipment_id),))
-            rows = cur.fetchall()
-            cur.close()
-            conn.close()
-            return [dict(r) for r in rows]
-        except Exception:
-            return []
+
+    def add_equipment_doc(self, equipment_id, title, doc_type, file_path):
+        self._require_equipment_editor()
+        conn = None
+        cur = None
+        try:
+            conn = self.get_connection()
+            cur = conn.cursor()
+            context = self._equipment_subrecord_context(cur, int(equipment_id))
+            if not context:
+                raise ValueError("Станок не найден.")
+            cur.execute(
+                """
+                INSERT INTO equipment.equipment_docs (
+                    equipment_id, title, doc_type, file_path_or_url
+                ) VALUES (%s, %s, %s, %s)
+                RETURNING id;
+                """,
+                (int(equipment_id), title.strip(), doc_type, file_path),
+            )
+            doc_id = cur.fetchone()[0]
+            self._write_audit_entry(
+                cur,
+                "document_add",
+                f"Добавлен документ «{title.strip()}»",
+                object_type="document",
+                object_id=doc_id,
+                inventory_number=context[0],
+                object_name=context[1],
+                workshop_id=context[2],
+                workshop_name=context[3],
+                new_values={"doc_type": doc_type, "file_path": file_path},
+            )
+            conn.commit()
+            return True, "Документ добавлен.", doc_id
+        except (psycopg2.Error, ValueError, TypeError) as exc:
+            if conn:
+                conn.rollback()
+            return False, f"Не удалось сохранить документ: {safe_str_err(exc)}", None
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
+
+    def delete_equipment_doc(self, equipment_id, doc_id):
+        self._require_equipment_editor()
+        conn = None
+        cur = None
+        try:
+            conn = self.get_connection()
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            cur.execute(
+                """
+                SELECT id, title, doc_type, file_path_or_url
+                FROM equipment.equipment_docs
+                WHERE id = %s AND equipment_id = %s
+                FOR UPDATE;
+                """,
+                (int(doc_id), int(equipment_id)),
+            )
+            document = cur.fetchone()
+            if not document:
+                conn.rollback()
+                return False, "Документ не найден."
+            context = self._equipment_subrecord_context(cur, int(equipment_id))
+            cur.execute(
+                "DELETE FROM equipment.equipment_docs WHERE id = %s AND equipment_id = %s;",
+                (int(doc_id), int(equipment_id)),
+            )
+            self._write_audit_entry(
+                cur,
+                "document_delete",
+                f"Удалена ссылка на документ «{document['title']}»",
+                object_type="document",
+                object_id=doc_id,
+                inventory_number=self._context_value(context, 0, "inventory_number") if context else None,
+                object_name=self._context_value(context, 1, "machine_name") if context else None,
+                workshop_id=self._context_value(context, 2, "workshop_id") if context else None,
+                workshop_name=self._context_value(context, 3, "workshop_name") if context else None,
+                old_values={
+                    "title": document["title"],
+                    "doc_type": document["doc_type"],
+                    "file_path": document["file_path_or_url"],
+                },
+            )
+            conn.commit()
+            return True, "Ссылка удалена. Файл в сетевой папке сохранён."
+        except (psycopg2.Error, ValueError, TypeError) as exc:
+            if conn:
+                conn.rollback()
+            return False, f"Не удалось удалить документ: {safe_str_err(exc)}"
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
+
+    def get_equipment_backups(self, equipment_id):
+        conn = None
+        cur = None
+        try:
+            conn = self.get_connection()
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            cur.execute(
+                """
+                SELECT id, equipment_id, image_available, backup_date, image_type,
+                       software_name, storage_path, last_verified_at, state, notes
+                FROM equipment.machine_backups
+                WHERE equipment_id = %s
+                ORDER BY backup_date DESC, id DESC;
+                """,
+                (int(equipment_id),),
+            )
+            return [dict(row) for row in cur.fetchall()]
+        except psycopg2.Error as exc:
+            raise RuntimeError(f"Ошибка загрузки данных резервного копирования: {safe_str_err(exc)}") from exc
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
+
+    def save_equipment_backup(self, backup_data):
+        self._require_equipment_editor()
+        conn = None
+        cur = None
+        try:
+            equipment_id = int(backup_data["equipment_id"])
+            backup_id = backup_data.get("id")
+            values = (
+                bool(backup_data.get("image_available", True)),
+                backup_data["backup_date"],
+                backup_data.get("image_type") or "",
+                backup_data.get("software_name") or "",
+                backup_data.get("storage_path") or "",
+                backup_data.get("last_verified_at"),
+                backup_data.get("state") or "Не проверен",
+                backup_data.get("notes") or "",
+                self.auth_manager.get_current_user_id(),
+            )
+            conn = self.get_connection()
+            cur = conn.cursor()
+            context = self._equipment_subrecord_context(cur, equipment_id)
+            if not context:
+                raise ValueError("Станок не найден.")
+            old_values = None
+            if backup_id:
+                cur.execute(
+                    """
+                    SELECT image_available, backup_date, image_type, software_name,
+                           storage_path, last_verified_at, state, notes
+                    FROM equipment.machine_backups
+                    WHERE id = %s AND equipment_id = %s
+                    FOR UPDATE;
+                    """,
+                    (int(backup_id), equipment_id),
+                )
+                previous = cur.fetchone()
+                if not previous:
+                    raise ValueError("Запись резервного копирования не найдена.")
+                old_values = dict(zip(
+                    (
+                        "image_available", "backup_date", "image_type", "software_name",
+                        "storage_path", "last_verified_at", "state", "notes",
+                    ),
+                    previous,
+                ))
+                cur.execute(
+                    """
+                    UPDATE equipment.machine_backups
+                    SET image_available = %s, backup_date = %s, image_type = %s,
+                        software_name = %s, storage_path = %s, last_verified_at = %s,
+                        state = %s, notes = %s, updated_by_user_id = %s,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = %s AND equipment_id = %s
+                    RETURNING id;
+                    """,
+                    (*values, int(backup_id), equipment_id),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise ValueError("Запись резервного копирования не найдена.")
+                saved_id = row[0]
+                event_type = "backup_update"
+                description = "Обновлены данные резервной копии"
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO equipment.machine_backups (
+                        equipment_id, image_available, backup_date, image_type,
+                        software_name, storage_path, last_verified_at, state, notes,
+                        updated_by_user_id
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    RETURNING id;
+                    """,
+                    (equipment_id, *values),
+                )
+                saved_id = cur.fetchone()[0]
+                event_type = "backup_add"
+                description = "Добавлена запись резервного копирования"
+            new_values = dict(zip(
+                (
+                    "image_available", "backup_date", "image_type", "software_name",
+                    "storage_path", "last_verified_at", "state", "notes",
+                ),
+                values[:-1],
+            ))
+            self._write_audit_entry(
+                cur,
+                event_type,
+                description,
+                object_type="backup",
+                object_id=saved_id,
+                inventory_number=context[0],
+                object_name=context[1],
+                workshop_id=context[2],
+                workshop_name=context[3],
+                old_values=old_values,
+                new_values=new_values,
+            )
+            conn.commit()
+            return True, "Данные резервной копии сохранены.", saved_id
+        except (psycopg2.Error, ValueError, TypeError, KeyError) as exc:
+            if conn:
+                conn.rollback()
+            return False, f"Не удалось сохранить данные резервной копии: {safe_str_err(exc)}", None
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
+
+    def delete_equipment_backup(self, equipment_id, backup_id):
+        self._require_equipment_editor()
+        conn = None
+        cur = None
+        try:
+            conn = self.get_connection()
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            cur.execute(
+                """
+                SELECT id, backup_date, image_type, software_name, storage_path, state
+                FROM equipment.machine_backups
+                WHERE id = %s AND equipment_id = %s
+                FOR UPDATE;
+                """,
+                (int(backup_id), int(equipment_id)),
+            )
+            backup = cur.fetchone()
+            if not backup:
+                conn.rollback()
+                return False, "Запись резервного копирования не найдена."
+            context = self._equipment_subrecord_context(cur, int(equipment_id))
+            cur.execute(
+                "DELETE FROM equipment.machine_backups WHERE id = %s AND equipment_id = %s;",
+                (int(backup_id), int(equipment_id)),
+            )
+            self._write_audit_entry(
+                cur,
+                "backup_delete",
+                "Удалена запись резервного копирования",
+                object_type="backup",
+                object_id=backup_id,
+                inventory_number=self._context_value(context, 0, "inventory_number") if context else None,
+                object_name=self._context_value(context, 1, "machine_name") if context else None,
+                workshop_id=self._context_value(context, 2, "workshop_id") if context else None,
+                workshop_name=self._context_value(context, 3, "workshop_name") if context else None,
+                old_values=dict(backup),
+            )
+            conn.commit()
+            return True, "Запись резервного копирования удалена."
+        except (psycopg2.Error, ValueError, TypeError) as exc:
+            if conn:
+                conn.rollback()
+            return False, f"Не удалось удалить запись резервного копирования: {safe_str_err(exc)}"
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
 
     def get_machine_maintenance(self, machine_id):
         """Возвращает историю обслуживания и неисправностей оборудования (только не удаленные записи)."""

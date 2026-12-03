@@ -3,16 +3,18 @@ Detailed Machine Card Dialog for Industrial Equipment Catalog App.
 Tabs wrapped in QScrollArea to prevent text clipping/cropping on any resolution.
 """
 import os
+import shutil
 import datetime
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLineEdit,
     QPushButton, QLabel, QTabWidget, QWidget, QComboBox,
     QTableWidget, QTableWidgetItem, QHeaderView,
     QMessageBox, QSpinBox, QFrame, QScrollArea, QTextEdit,
-    QAbstractItemView, QStackedWidget, QStyle
+    QAbstractItemView, QStackedWidget, QStyle, QFileDialog,
+    QCheckBox, QDateEdit
 )
-from PySide6.QtCore import Qt, QThread, Signal, QSize
-from PySide6.QtGui import QPixmap, QImage, QCursor
+from PySide6.QtCore import Qt, QThread, Signal, QSize, QDate, QUrl
+from PySide6.QtGui import QPixmap, QImage, QCursor, QDesktopServices
 
 from ui.dialog_utils import ask_yes_cancel
 
@@ -151,6 +153,8 @@ class DetailCardDialog(QDialog):
         self.current_qimage = None
         self.current_pixmap = None
         self._photo_thread = None
+        self._current_backup_id = None
+        self.backup_records = []
 
         inv_num = self.eq_data.get('inventory_number', '')
         eq_name = self.eq_data.get('name', 'Без названия')
@@ -504,6 +508,9 @@ class DetailCardDialog(QDialog):
         # =========================================================================
         # --- TAB 3: Documentation & Storage ---
         # =========================================================================
+        self.tab3_scroll = QScrollArea()
+        self.tab3_scroll.setWidgetResizable(True)
+        self.tab3_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.tab3 = QWidget()
         tab3_layout = QVBoxLayout(self.tab3)
         tab3_layout.setContentsMargins(16, 16, 16, 16)
@@ -538,19 +545,167 @@ class DetailCardDialog(QDialog):
         sc_layout.addWidget(self.btn_open_explorer)
         tab3_layout.addWidget(storage_card)
 
-        # Docs table
-        docs_lbl = QLabel("Прикрепленная документация (из PostgreSQL):")
+        # Documentation
+        docs_lbl = QLabel("Документация оборудования")
         docs_lbl.setStyleSheet("font-weight: bold; font-size: 14px; margin-top: 6px; color: #F1F5F9;")
         tab3_layout.addWidget(docs_lbl)
+        self.docs_status_lbl = QLabel()
+        self.docs_status_lbl.setWordWrap(True)
+        self.docs_status_lbl.setStyleSheet("color: #FCA5A5;")
+        tab3_layout.addWidget(self.docs_status_lbl)
+
+        docs_form_frame = QFrame()
+        docs_form_frame.setObjectName("CardContentFrame")
+        docs_form_layout = QVBoxLayout(docs_form_frame)
+        docs_form_layout.setSpacing(8)
+
+        self.doc_category_combo = QComboBox()
+        self.doc_category_combo.addItem("Электрическая принципиальная схема", "electrical_schematics")
+        self.doc_category_combo.addItem("Руководство по эксплуатации", "operation_manuals")
+        self.doc_category_combo.addItem("Инструкция по обслуживанию", "maintenance_instructions")
+        self.doc_category_combo.addItem("Резервный образ системы", "system_images")
+        self.doc_category_combo.addItem("Дистрибутив программного обеспечения", "software")
+        self.doc_category_combo.addItem("Проект HMI / ПЛК", "hmi_plc_projects")
+        self.doc_category_combo.addItem("Документация на установленный компонент", "components")
+        self.doc_category_combo.addItem("Фотографии оборудования и компонентов", "photos")
+        self.doc_title_input = QLineEdit()
+        self.doc_title_input.setPlaceholderText("Название документа")
+
+        doc_meta_row = QHBoxLayout()
+        doc_meta_row.addWidget(QLabel("Раздел:"))
+        doc_meta_row.addWidget(self.doc_category_combo, 2)
+        doc_meta_row.addWidget(QLabel("Название:"))
+        doc_meta_row.addWidget(self.doc_title_input, 3)
+        docs_form_layout.addLayout(doc_meta_row)
+
+        self.doc_path_input = QLineEdit()
+        self.doc_path_input.setReadOnly(True)
+        self.doc_path_input.setPlaceholderText("Выберите файл — он будет скопирован в сетевую папку станка")
+        self.btn_doc_browse = QPushButton("Обзор…")
+        self.btn_doc_browse.clicked.connect(self.on_browse_document)
+        self.btn_doc_add = QPushButton("Добавить файл")
+        self.btn_doc_add.setObjectName("SearchButton")
+        self.btn_doc_add.clicked.connect(self.on_add_document)
+        doc_file_row = QHBoxLayout()
+        doc_file_row.addWidget(self.doc_path_input, 1)
+        doc_file_row.addWidget(self.btn_doc_browse)
+        doc_file_row.addWidget(self.btn_doc_add)
+        docs_form_layout.addLayout(doc_file_row)
+        tab3_layout.addWidget(docs_form_frame)
 
         self.docs_table = QTableWidget()
-        self.docs_table.setColumnCount(3)
-        self.docs_table.setHorizontalHeaderLabels(["Название документа", "Тип", "Путь / Файл"])
+        self.docs_table.setColumnCount(4)
+        self.docs_table.setHorizontalHeaderLabels(["ID", "Название документа", "Раздел", "Путь к файлу"])
+        self.docs_table.setColumnHidden(0, True)
         self.docs_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.docs_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.docs_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.docs_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.docs_table.setMinimumHeight(140)
+        self.docs_table.itemSelectionChanged.connect(self.update_document_actions)
         tab3_layout.addWidget(self.docs_table)
 
+        doc_actions = QHBoxLayout()
+        self.btn_doc_open = QPushButton("Открыть файл")
+        self.btn_doc_open.clicked.connect(self.on_open_document)
+        self.btn_doc_delete = QPushButton("Удалить ссылку")
+        self.btn_doc_delete.clicked.connect(self.on_delete_document)
+        doc_actions.addStretch()
+        doc_actions.addWidget(self.btn_doc_open)
+        doc_actions.addWidget(self.btn_doc_delete)
+        tab3_layout.addLayout(doc_actions)
+
+        backups_title = QLabel("Резервное копирование")
+        backups_title.setStyleSheet("font-weight: bold; font-size: 14px; margin-top: 8px; color: #F1F5F9;")
+        tab3_layout.addWidget(backups_title)
+        self.backups_status_lbl = QLabel()
+        self.backups_status_lbl.setWordWrap(True)
+        self.backups_status_lbl.setStyleSheet("color: #FCA5A5;")
+        tab3_layout.addWidget(self.backups_status_lbl)
+
+        self.backup_table = QTableWidget()
+        self.backup_table.setColumnCount(8)
+        self.backup_table.setHorizontalHeaderLabels([
+            "ID", "Дата создания", "Образ есть", "Тип образа",
+            "Программа", "Путь хранения", "Последняя проверка", "Состояние"
+        ])
+        self.backup_table.setColumnHidden(0, True)
+        self.backup_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.backup_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        self.backup_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.backup_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.backup_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.backup_table.setMinimumHeight(150)
+        self.backup_table.itemSelectionChanged.connect(self.on_backup_selected)
+        tab3_layout.addWidget(self.backup_table)
+
+        self.backup_date_input = QDateEdit()
+        self.backup_date_input.setCalendarPopup(True)
+        self.backup_date_input.setDate(QDate.currentDate())
+        self.backup_available_check = QCheckBox("Образ имеется")
+        self.backup_available_check.setChecked(True)
+        self.backup_type_input = QLineEdit()
+        self.backup_type_input.setPlaceholderText("Например: полный образ диска")
+        self.backup_software_input = QLineEdit()
+        self.backup_software_input.setPlaceholderText("Acronis, Clonezilla…")
+        self.backup_path_input = QLineEdit()
+        self.backup_path_input.setReadOnly(True)
+        self.backup_path_input.setPlaceholderText("Сетевая папка или путь хранения")
+        self.btn_backup_browse = QPushButton("Обзор…")
+        self.btn_backup_browse.clicked.connect(self.on_browse_backup_path)
+        backup_path_row = QHBoxLayout()
+        backup_path_row.addWidget(self.backup_path_input, 1)
+        backup_path_row.addWidget(self.btn_backup_browse)
+
+        self.backup_verified_check = QCheckBox("Проверено")
+        self.backup_verified_date = QDateEdit()
+        self.backup_verified_date.setCalendarPopup(True)
+        self.backup_verified_date.setDate(QDate.currentDate())
+        self.backup_verified_date.setEnabled(False)
+        self.backup_verified_check.toggled.connect(self.backup_verified_date.setEnabled)
+        verified_row = QHBoxLayout()
+        verified_row.addWidget(self.backup_verified_check)
+        verified_row.addWidget(self.backup_verified_date)
+        verified_row.addStretch()
+        self.backup_state_combo = QComboBox()
+        self.backup_state_combo.addItems(["Не проверен", "Проверен", "Ошибка проверки", "Требует обновления"])
+        self.backup_notes_input = QLineEdit()
+        self.backup_notes_input.setPlaceholderText("Примечание")
+
+        backup_form = QFormLayout()
+        backup_form.addRow("Дата создания:", self.backup_date_input)
+        backup_form.addRow("Наличие образа:", self.backup_available_check)
+        backup_form.addRow("Тип образа:", self.backup_type_input)
+        backup_form.addRow("Программа:", self.backup_software_input)
+        backup_form.addRow("Путь хранения:", backup_path_row)
+        backup_form.addRow("Последняя проверка:", verified_row)
+        backup_form.addRow("Состояние:", self.backup_state_combo)
+        backup_form.addRow("Примечание:", self.backup_notes_input)
+        backup_card = QFrame()
+        backup_card.setObjectName("CardContentFrame")
+        backup_card_layout = QVBoxLayout(backup_card)
+        backup_card_layout.addLayout(backup_form)
+        backup_buttons = QHBoxLayout()
+        self.btn_backup_new = QPushButton("Новая запись")
+        self.btn_backup_new.clicked.connect(self.clear_backup_form)
+        self.btn_backup_save = QPushButton("Сохранить резервную копию")
+        self.btn_backup_save.setObjectName("SearchButton")
+        self.btn_backup_save.clicked.connect(self.on_save_backup)
+        self.btn_backup_delete = QPushButton("Удалить запись")
+        self.btn_backup_delete.clicked.connect(self.on_delete_backup)
+        self.btn_backup_open_path = QPushButton("Открыть папку")
+        self.btn_backup_open_path.clicked.connect(self.on_open_backup_path)
+        backup_buttons.addWidget(self.btn_backup_new)
+        backup_buttons.addWidget(self.btn_backup_save)
+        backup_buttons.addWidget(self.btn_backup_delete)
+        backup_buttons.addWidget(self.btn_backup_open_path)
+        backup_card_layout.addLayout(backup_buttons)
+        tab3_layout.addWidget(backup_card)
+
+        self.tab3_scroll.setWidget(self.tab3)
         self.load_docs()
-        self.tabs.addTab(self.tab3, "📁 Сетевой Архив и Файлы")
+        self.load_backups()
+        self.tabs.addTab(self.tab3_scroll, "📚 Документация")
 
         # =========================================================================
         # --- TAB 4: Maintenance & Fault History ---
@@ -798,6 +953,26 @@ class DetailCardDialog(QDialog):
         self.maint_notes_view.setReadOnly(not can_edit or self.is_new_equipment)
         self.maint_work_view.setReadOnly(not can_edit or self.is_new_equipment)
 
+        can_edit_files = can_edit and not self.is_new_equipment
+        self.doc_category_combo.setEnabled(can_edit_files)
+        self.doc_title_input.setReadOnly(not can_edit_files)
+        self.btn_doc_browse.setEnabled(can_edit_files)
+        self.btn_doc_add.setEnabled(can_edit_files)
+        self.update_document_actions()
+
+        for field in (
+            self.backup_date_input, self.backup_available_check,
+            self.backup_type_input, self.backup_software_input,
+            self.backup_path_input, self.btn_backup_browse,
+            self.backup_verified_check, self.backup_verified_date,
+            self.backup_state_combo, self.backup_notes_input,
+        ):
+            field.setEnabled(can_edit_files)
+        self.btn_backup_new.setEnabled(can_edit_files)
+        self.btn_backup_save.setEnabled(can_edit_files)
+        self.btn_backup_delete.setEnabled(can_edit_files and self._current_backup_id is not None)
+        self.btn_backup_open_path.setEnabled(bool(self.backup_path_input.text().strip()))
+
     # =========================================================================
     # --- PHOTO LOGIC & HELPERS ---
     # =========================================================================
@@ -968,16 +1143,341 @@ class DetailCardDialog(QDialog):
     # =========================================================================
     # --- DOCUMENTATION LOGIC ---
     # =========================================================================
+    def _can_edit_machine_files(self):
+        auth = getattr(self.db_manager, "auth_manager", None)
+        return (not auth or auth.can_edit()) and not self.is_new_equipment
+
+    def on_browse_document(self):
+        equipment = dict(self.eq_data)
+        relative_path = self.folder_path_input.text().strip() or self.sub_folder_input.text().strip()
+        equipment["folder_path"] = relative_path
+        equipment["sub_folder"] = relative_path
+        found, equipment_folder, _ = self.folder_router.resolve_equipment_folder(
+            equipment, check_exists=True
+        )
+        if found and os.path.isdir(equipment_folder):
+            start_dir = equipment_folder
+        else:
+            workshop_name = equipment.get("workshop_name") or equipment.get("workshop_code")
+            start_dir = self.folder_router.get_base_network_archive_dir(ws_name=workshop_name)
+
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Выберите файл документации",
+            start_dir,
+            "Все файлы (*.*)",
+        )
+        if file_path:
+            self.doc_path_input.setText(file_path)
+            if not self.doc_title_input.text().strip():
+                self.doc_title_input.setText(os.path.basename(file_path))
+
+    def _get_shared_equipment_folder(self):
+        equipment = dict(self.eq_data)
+        relative_path = self.folder_path_input.text().strip() or self.sub_folder_input.text().strip()
+        if not relative_path:
+            raise OSError("Сначала укажите папку оборудования в сетевом архиве.")
+        equipment["folder_path"] = relative_path
+        equipment["sub_folder"] = relative_path
+        base_path, _ = self.folder_router.get_base_archive_path()
+        if not base_path or not os.path.isabs(base_path):
+            raise OSError("Не удалось определить абсолютный путь к сетевому архиву.")
+
+        _, equipment_folder, message = self.folder_router.resolve_equipment_folder(
+            equipment, check_exists=False
+        )
+        if not equipment_folder or not os.path.isabs(equipment_folder):
+            raise OSError(message or "Не удалось определить папку оборудования.")
+        base_abs = os.path.normcase(os.path.abspath(os.path.normpath(base_path)))
+        equipment_abs = os.path.normcase(os.path.abspath(os.path.normpath(equipment_folder)))
+        archive_prefix = base_abs.rstrip("\\/") + os.sep
+        if equipment_abs != base_abs.rstrip("\\/") and not equipment_abs.startswith(archive_prefix):
+            raise OSError("Путь папки оборудования находится вне сетевого архива.")
+        return equipment_abs
+
+    @staticmethod
+    def _path_is_within(path, directory):
+        path_abs = os.path.normcase(os.path.abspath(os.path.normpath(path)))
+        directory_abs = os.path.normcase(os.path.abspath(os.path.normpath(directory)))
+        directory_prefix = directory_abs.rstrip("\\/") + os.sep
+        return path_abs == directory_abs.rstrip("\\/") or path_abs.startswith(directory_prefix)
+
+    @staticmethod
+    def _unique_document_path(directory, filename):
+        stem, extension = os.path.splitext(filename)
+        target = os.path.join(directory, filename)
+        suffix = 2
+        while os.path.exists(target):
+            target = os.path.join(directory, f"{stem} ({suffix}){extension}")
+            suffix += 1
+        return target
+
+    def on_add_document(self):
+        if not self._can_edit_machine_files():
+            QMessageBox.warning(self, "Доступ ограничен", "Добавление файлов доступно редакторам и администраторам.")
+            return
+        source_path = self.doc_path_input.text().strip()
+        if not source_path or not os.path.isfile(source_path):
+            QMessageBox.warning(self, "Файл не выбран", "Выберите существующий файл через «Обзор…».")
+            return
+        title = self.doc_title_input.text().strip() or os.path.basename(source_path)
+        doc_type = self.doc_category_combo.currentText()
+        category_folder = self.doc_category_combo.currentData()
+        copied_path = None
+        copied_file = False
+        try:
+            equipment_folder = self._get_shared_equipment_folder()
+            if self._path_is_within(source_path, equipment_folder):
+                copied_path = os.path.normpath(source_path)
+            else:
+                destination_folder = os.path.join(equipment_folder, "Документация", category_folder)
+                os.makedirs(destination_folder, exist_ok=True)
+                destination_path = self._unique_document_path(
+                    destination_folder, os.path.basename(source_path)
+                )
+                shutil.copy2(source_path, destination_path)
+                copied_file = True
+                copied_path = destination_path
+        except (OSError, shutil.Error) as exc:
+            QMessageBox.critical(self, "Ошибка копирования", f"Не удалось скопировать файл в сетевой архив:\n{exc}")
+            return
+
+        success, message, _ = self.db_manager.add_equipment_doc(
+            self.eq_data["id"], title, doc_type, copied_path
+        )
+        if not success:
+            cleanup_error = None
+            if copied_file and copied_path and os.path.exists(copied_path):
+                try:
+                    os.remove(copied_path)
+                except OSError as exc:
+                    cleanup_error = f"\nТакже не удалось удалить скопированный файл: {exc}"
+            QMessageBox.critical(self, "Ошибка сохранения", f"{message}{cleanup_error or ''}")
+            return
+        self.doc_path_input.clear()
+        self.doc_title_input.clear()
+        self.load_docs()
+        QMessageBox.information(self, "Документация", message)
+
+    def _selected_doc(self):
+        row = self.docs_table.currentRow()
+        if row < 0:
+            return None
+        doc_id_item = self.docs_table.item(row, 0)
+        path_item = self.docs_table.item(row, 3)
+        title_item = self.docs_table.item(row, 1)
+        if not doc_id_item or not path_item:
+            return None
+        return doc_id_item.text(), path_item.text(), title_item.text() if title_item else ""
+
+    def update_document_actions(self):
+        selected = self._selected_doc() is not None
+        self.btn_doc_open.setEnabled(selected)
+        self.btn_doc_delete.setEnabled(selected and self._can_edit_machine_files())
+
+    def on_open_document(self):
+        selected = self._selected_doc()
+        if not selected:
+            return
+        path = selected[1]
+        if path.startswith(("http://", "https://")):
+            opened = QDesktopServices.openUrl(QUrl(path))
+        elif os.path.exists(path):
+            opened = QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        else:
+            QMessageBox.warning(self, "Файл недоступен", f"Файл не найден:\n{path}")
+            return
+        if not opened:
+            QMessageBox.warning(self, "Не удалось открыть", f"Не удалось открыть файл:\n{path}")
+
+    def on_delete_document(self):
+        selected = self._selected_doc()
+        if not selected or not self._can_edit_machine_files():
+            return
+        if not ask_yes_cancel(
+            self,
+            "Удаление ссылки",
+            f"Удалить запись «{selected[2]}» из списка документов?\nФайл в сетевой папке останется.",
+        ):
+            return
+        success, message = self.db_manager.delete_equipment_doc(
+            self.eq_data["id"], selected[0]
+        )
+        if success:
+            self.load_docs()
+        else:
+            QMessageBox.critical(self, "Ошибка удаления", message)
+
     def load_docs(self):
         eq_id = self.eq_data.get('id')
         if not eq_id:
+            self.docs_table.setRowCount(0)
             return
-        docs = self.db_manager.get_equipment_docs(eq_id)
+        try:
+            docs = self.db_manager.get_equipment_docs(eq_id)
+        except RuntimeError as exc:
+            self.docs_table.setRowCount(0)
+            self.docs_status_lbl.setText(str(exc))
+            return
+        self.docs_status_lbl.clear()
         self.docs_table.setRowCount(len(docs))
         for row_idx, doc in enumerate(docs):
-            self.docs_table.setItem(row_idx, 0, QTableWidgetItem(doc.get('title', '')))
-            self.docs_table.setItem(row_idx, 1, QTableWidgetItem(doc.get('doc_type', '')))
-            self.docs_table.setItem(row_idx, 2, QTableWidgetItem(doc.get('file_path_or_url', '')))
+            self.docs_table.setItem(row_idx, 0, QTableWidgetItem(str(doc.get('id', ''))))
+            self.docs_table.setItem(row_idx, 1, QTableWidgetItem(doc.get('title', '')))
+            self.docs_table.setItem(row_idx, 2, QTableWidgetItem(doc.get('doc_type', '')))
+            self.docs_table.setItem(row_idx, 3, QTableWidgetItem(doc.get('file_path_or_url', '')))
+        self.update_document_actions()
+
+    def on_browse_backup_path(self):
+        start_path = self.backup_path_input.text().strip()
+        if not start_path:
+            start_path, _ = self.folder_router.get_base_archive_path()
+        directory = QFileDialog.getExistingDirectory(
+            self, "Выберите папку хранения резервной копии", start_path
+        )
+        if directory:
+            self.backup_path_input.setText(directory)
+
+    def clear_backup_form(self):
+        self._current_backup_id = None
+        self.backup_table.clearSelection()
+        self.backup_date_input.setDate(QDate.currentDate())
+        self.backup_available_check.setChecked(True)
+        self.backup_type_input.clear()
+        self.backup_software_input.clear()
+        self.backup_path_input.clear()
+        self.backup_verified_check.setChecked(False)
+        self.backup_verified_date.setDate(QDate.currentDate())
+        self.backup_state_combo.setCurrentText("Не проверен")
+        self.backup_notes_input.clear()
+        self.btn_backup_delete.setEnabled(False)
+        self.btn_backup_open_path.setEnabled(False)
+
+    def on_backup_selected(self):
+        row = self.backup_table.currentRow()
+        if row < 0:
+            return
+        id_item = self.backup_table.item(row, 0)
+        if not id_item:
+            return
+        backup_id = id_item.text()
+        record = next(
+            (item for item in self.backup_records if str(item.get("id")) == backup_id),
+            None,
+        )
+        if not record:
+            return
+        self._current_backup_id = record["id"]
+        backup_date = self._to_qdate(record.get("backup_date"))
+        self.backup_date_input.setDate(backup_date)
+        self.backup_available_check.setChecked(bool(record.get("image_available", True)))
+        self.backup_type_input.setText(record.get("image_type") or "")
+        self.backup_software_input.setText(record.get("software_name") or "")
+        self.backup_path_input.setText(record.get("storage_path") or "")
+        verified_date = record.get("last_verified_at")
+        self.backup_verified_check.setChecked(bool(verified_date))
+        if verified_date:
+            self.backup_verified_date.setDate(self._to_qdate(verified_date))
+        self.backup_state_combo.setCurrentText(record.get("state") or "Не проверен")
+        self.backup_notes_input.setText(record.get("notes") or "")
+        self.btn_backup_delete.setEnabled(self._can_edit_machine_files())
+        self.btn_backup_open_path.setEnabled(bool(record.get("storage_path")))
+
+    @staticmethod
+    def _to_qdate(value):
+        if isinstance(value, datetime.datetime):
+            value = value.date()
+        if isinstance(value, datetime.date):
+            return QDate(value.year, value.month, value.day)
+        parsed = QDate.fromString(str(value or ""), "yyyy-MM-dd")
+        return parsed if parsed.isValid() else QDate.currentDate()
+
+    def load_backups(self):
+        equipment_id = self.eq_data.get("id")
+        if not equipment_id:
+            self.backup_records = []
+            self.backup_table.setRowCount(0)
+            return
+        try:
+            self.backup_records = self.db_manager.get_equipment_backups(equipment_id)
+        except RuntimeError as exc:
+            self.backup_records = []
+            self.backup_table.setRowCount(0)
+            self.backups_status_lbl.setText(str(exc))
+            return
+        self.backups_status_lbl.clear()
+        self.backup_table.setRowCount(len(self.backup_records))
+        for row_idx, record in enumerate(self.backup_records):
+            values = (
+                record.get("id"),
+                self._format_date(record.get("backup_date")),
+                "Да" if record.get("image_available") else "Нет",
+                record.get("image_type") or "",
+                record.get("software_name") or "",
+                record.get("storage_path") or "",
+                self._format_date(record.get("last_verified_at")),
+                record.get("state") or "Не проверен",
+            )
+            for col_idx, value in enumerate(values):
+                self.backup_table.setItem(row_idx, col_idx, QTableWidgetItem(str(value or "")))
+        self.clear_backup_form()
+
+    def on_save_backup(self):
+        if not self._can_edit_machine_files():
+            QMessageBox.warning(self, "Доступ ограничен", "Изменение данных резервного копирования доступно редакторам и администраторам.")
+            return
+        storage_path = self.backup_path_input.text().strip()
+        if self.backup_available_check.isChecked() and not storage_path:
+            QMessageBox.warning(self, "Не указан путь", "Укажите папку хранения резервной копии.")
+            return
+        data = {
+            "id": self._current_backup_id,
+            "equipment_id": self.eq_data["id"],
+            "image_available": self.backup_available_check.isChecked(),
+            "backup_date": self.backup_date_input.date().toString("yyyy-MM-dd"),
+            "image_type": self.backup_type_input.text().strip(),
+            "software_name": self.backup_software_input.text().strip(),
+            "storage_path": storage_path,
+            "last_verified_at": (
+                self.backup_verified_date.date().toString("yyyy-MM-dd")
+                if self.backup_verified_check.isChecked()
+                else None
+            ),
+            "state": self.backup_state_combo.currentText(),
+            "notes": self.backup_notes_input.text().strip(),
+        }
+        success, message, _ = self.db_manager.save_equipment_backup(data)
+        if not success:
+            QMessageBox.critical(self, "Ошибка сохранения", message)
+            return
+        self.load_backups()
+        QMessageBox.information(self, "Резервное копирование", message)
+
+    def on_delete_backup(self):
+        if not self._current_backup_id or not self._can_edit_machine_files():
+            return
+        if not ask_yes_cancel(
+            self,
+            "Удаление записи",
+            "Удалить выбранную запись резервного копирования? Файлы в папке хранения не удаляются.",
+        ):
+            return
+        success, message = self.db_manager.delete_equipment_backup(
+            self.eq_data["id"], self._current_backup_id
+        )
+        if success:
+            self.load_backups()
+        else:
+            QMessageBox.critical(self, "Ошибка удаления", message)
+
+    def on_open_backup_path(self):
+        path = self.backup_path_input.text().strip()
+        if not path:
+            return
+        if not os.path.isdir(path):
+            QMessageBox.warning(self, "Папка недоступна", f"Папка не найдена:\n{path}")
+            return
+        self.folder_router.open_folder_in_explorer(path)
 
     # =========================================================================
     # --- MAINTENANCE JOURNAL LOGIC ---

@@ -86,6 +86,52 @@ class ActivityDashboardTests(unittest.TestCase):
         self.assertEqual(dashboard.user_chart_view.chart().series()[0].barSets()[0].count(), 1)
         db_manager.get_audit_history.assert_called()
 
+    def test_event_pie_scrolls_all_labels_and_shows_slice_tooltip(self):
+        db_manager = MagicMock()
+        db_manager.auth_manager.is_admin.return_value = True
+        db_manager.get_audit_users.return_value = []
+        db_manager.get_workshops.return_value = []
+        db_manager.get_audit_history.return_value = []
+        db_manager.get_audit_changes.return_value = []
+        event_types = [
+            "login",
+            "logout",
+            "equipment_create",
+            "equipment_update",
+            "maintenance_create",
+            "maintenance_update",
+            "maintenance_delete",
+            "excel_import",
+        ]
+        db_manager.get_audit_statistics.return_value = {
+            "summary": {},
+            "by_user": [],
+            "by_event": [
+                {"event_type": event_type, "operations": index + 1}
+                for index, event_type in enumerate(event_types)
+            ],
+            "by_day": [],
+            "by_month": [],
+        }
+
+        dashboard = ActivityDashboard(db_manager)
+        pie = dashboard.event_chart_view.chart().series()[0]
+        self.assertEqual(pie.count(), len(event_types))
+        self.assertEqual(dashboard.event_legend_layout.count(), len(event_types) + 1)
+        self.assertTrue(dashboard.event_legend_scroll.widgetResizable())
+
+        pie_slice = pie.slices()[0]
+        with patch("ui.activity_dashboard.QToolTip.showText") as show_tooltip, \
+             patch("ui.activity_dashboard.QToolTip.hideText") as hide_tooltip:
+            dashboard._on_event_slice_hover(pie_slice, True, "Вход", 1, 36)
+            self.assertTrue(pie_slice.isExploded())
+            self.assertIn("Вход", show_tooltip.call_args.args[1])
+            self.assertIn("2.8%", show_tooltip.call_args.args[1])
+
+            dashboard._on_event_slice_hover(pie_slice, False, "Вход", 1, 36)
+            self.assertFalse(pie_slice.isExploded())
+            hide_tooltip.assert_called_once()
+
     def test_dark_tables_use_dark_alternating_rows_and_light_theme_remains_light(self):
         self.assertIn("alternate-background-color: #1E293B;", get_stylesheet("dark"))
         self.assertIn("alternate-background-color: #FFFFFF;", get_stylesheet("light"))

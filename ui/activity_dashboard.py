@@ -12,7 +12,7 @@ from PySide6.QtCharts import (
     QValueAxis,
 )
 from PySide6.QtCore import QDate, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QPainter
+from PySide6.QtGui import QBrush, QColor, QCursor, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -23,11 +23,13 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
     QTextEdit,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -43,6 +45,11 @@ EVENT_LABELS = {
     "maintenance_delete": "Удаление обслуживания",
     "excel_import": "Импорт Excel",
     "excel_export": "Экспорт Excel",
+    "document_add": "Добавление документа",
+    "document_delete": "Удаление ссылки на документ",
+    "backup_add": "Добавление резервной копии",
+    "backup_update": "Изменение данных резервной копии",
+    "backup_delete": "Удаление записи резервной копии",
 }
 
 RESULT_LABELS = {
@@ -246,9 +253,30 @@ class ActivityDashboard(QWidget):
         graphs_layout = QGridLayout(graphs_page)
         self.daily_chart_view = self._new_chart_view()
         self.event_chart_view = self._new_chart_view()
+        self.event_chart_container = QWidget()
+        event_chart_layout = QHBoxLayout(self.event_chart_container)
+        event_chart_layout.setContentsMargins(0, 0, 0, 0)
+        event_chart_layout.setSpacing(6)
+        event_chart_layout.addWidget(self.event_chart_view, 3)
+
+        self.event_legend_scroll = QScrollArea()
+        self.event_legend_scroll.setWidgetResizable(True)
+        self.event_legend_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.event_legend_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.event_legend_scroll.setMinimumWidth(175)
+        self.event_legend_scroll.setMaximumWidth(250)
+        self.event_legend_list = QWidget()
+        self.event_legend_layout = QVBoxLayout(self.event_legend_list)
+        self.event_legend_layout.setContentsMargins(4, 4, 4, 4)
+        self.event_legend_layout.setSpacing(6)
+        self.event_legend_scroll.setWidget(self.event_legend_list)
+        event_chart_layout.addWidget(self.event_legend_scroll, 2)
+
         self.user_chart_view = self._new_chart_view()
         graphs_layout.addWidget(self.daily_chart_view, 0, 0)
-        graphs_layout.addWidget(self.event_chart_view, 0, 1)
+        graphs_layout.addWidget(self.event_chart_container, 0, 1)
         graphs_layout.addWidget(self.user_chart_view, 1, 0, 1, 2)
         graphs_layout.setColumnStretch(0, 1)
         graphs_layout.setColumnStretch(1, 1)
@@ -283,6 +311,46 @@ class ActivityDashboard(QWidget):
             return
         self.theme = theme
         self._render_statistics_charts(self._last_statistics)
+
+    def _set_event_legend(self, entries, accents):
+        while self.event_legend_layout.count():
+            item = self.event_legend_layout.takeAt(0)
+            widget = item.widget()
+            if widget:
+                widget.deleteLater()
+
+        for index, (label, count) in enumerate(entries):
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(6)
+
+            swatch = QLabel()
+            swatch.setFixedSize(12, 12)
+            swatch.setStyleSheet(
+                f"background-color: {accents[index % len(accents)]}; border-radius: 2px;"
+            )
+            description = QLabel(f"{label}: {count}")
+            description.setWordWrap(True)
+            description.setToolTip(f"{label}: {count}")
+            row_layout.addWidget(swatch, 0, Qt.AlignmentFlag.AlignTop)
+            row_layout.addWidget(description, 1)
+            self.event_legend_layout.addWidget(row)
+
+        self.event_legend_layout.addStretch(1)
+        self.event_legend_scroll.setVisible(bool(entries))
+
+    def _on_event_slice_hover(self, pie_slice, hovered, label, count, total):
+        pie_slice.setExploded(hovered)
+        if hovered:
+            percentage = count * 100 / total if total else 0
+            QToolTip.showText(
+                QCursor.pos(),
+                f"{label}\nОпераций: {count} ({percentage:.1f}%)",
+                self.event_chart_view,
+            )
+        else:
+            QToolTip.hideText()
 
     def _new_chart(self, title, show_legend=False):
         if self.theme == "light":
@@ -355,7 +423,7 @@ class ActivityDashboard(QWidget):
             chart.setTitle("Операции по дням — нет данных")
         self.daily_chart_view.setChart(chart)
 
-        chart, text, grid, accents = self._new_chart("Распределение операций по типам", show_legend=True)
+        chart, text, grid, accents = self._new_chart("Распределение операций по типам")
         event_counts = {}
         for row in stats.get("by_event", []):
             event_type = row.get("event_type")
@@ -365,18 +433,24 @@ class ActivityDashboard(QWidget):
             sorted_events = sorted(event_counts.items(), key=lambda item: item[1], reverse=True)
             pie = QPieSeries()
             pie.setHoleSize(0.48)
-            for index, (event_type, count) in enumerate(sorted_events[:5]):
-                label = f"{self._event_label(event_type)}: {count}"
+            total_operations = sum(count for _, count in sorted_events)
+            legend_entries = []
+            for index, (event_type, count) in enumerate(sorted_events):
+                label = self._event_label(event_type)
                 pie_slice = pie.append(label, count)
                 pie_slice.setBrush(QColor(accents[index % len(accents)]))
-            if len(sorted_events) > 5:
-                other_count = sum(count for _, count in sorted_events[5:])
-                pie_slice = pie.append(f"Другие: {other_count}", other_count)
-                pie_slice.setBrush(QColor(accents[5]))
+                pie_slice.hovered.connect(
+                    lambda hovered, slice_item=pie_slice, event_label=label, event_count=count:
+                    self._on_event_slice_hover(
+                        slice_item, hovered, event_label, event_count, total_operations
+                    )
+                )
+                legend_entries.append((label, count))
             chart.addSeries(pie)
-            chart.legend().setAlignment(Qt.AlignmentFlag.AlignRight)
+            self._set_event_legend(legend_entries, accents)
         else:
             chart.setTitle("Распределение операций по типам — нет данных")
+            self._set_event_legend([], accents)
         self.event_chart_view.setChart(chart)
 
         chart, text, grid, accents = self._new_chart("Самые активные пользователи")

@@ -12,6 +12,14 @@ QWidget {
     font-size: 13px;
 }
 
+QToolTip {
+    background-color: #1E293B;
+    color: #F8FAFC;
+    border: 1px solid #475569;
+    border-radius: 4px;
+    padding: 5px;
+}
+
 #SidebarFrame {
     background-color: #090D16;
     border-right: 1px solid #334155;

@@ -82,6 +82,8 @@ CREATE TABLE IF NOT EXISTS equipment.computer_specs (
 
     antivirus VARCHAR(255),
 
+    accounts TEXT,
+
     CONSTRAINT uq_computer_specs_machine
         UNIQUE (machine_id),
 
@@ -196,7 +198,8 @@ SELECT
     cs.operating_system,
     cs.antivirus,
     m.created_at,
-    m.updated_at
+    m.updated_at,
+    cs.accounts
 FROM equipment.machines m
 LEFT JOIN equipment.workshops w ON w.id = m.workshop_id
 LEFT JOIN equipment.computer_specs cs ON cs.machine_id = m.id;

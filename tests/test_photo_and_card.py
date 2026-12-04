@@ -9,6 +9,7 @@ from PySide6.QtCore import QEvent, QObject
 from PySide6.QtWidgets import QApplication, QPushButton
 from unittest.mock import patch
 from folder_router import FolderRouter
+from auth_manager import AuthManager
 from ui.detail_card_dialog import DetailCardDialog, ImageViewerDialog
 
 
@@ -32,6 +33,7 @@ class MockDbManager:
         self.config = {"storage": {}, "db": {}}
         self.documents = []
         self.backups = []
+        self.saved_equipment = None
 
     def get_workshops(self):
         return [
@@ -70,6 +72,7 @@ class MockDbManager:
         return []
 
     def save_equipment(self, data):
+        self.saved_equipment = dict(data)
         return True, "Успешно"
 
     def save_machine_maintenance(self, data):
@@ -171,6 +174,75 @@ class TestPhotoAndDetailCard(unittest.TestCase):
         # Ensure viewer dialog can be instantiated
         viewer = ImageViewerDialog("test.jpg", "Станок", "1895", self.router, dlg)
         self.assertIsNotNone(viewer)
+
+    def test_pc_accounts_field_loads_and_saves_multiline_text(self):
+        self.db.auth_manager = AuthManager(self.db)
+        self.db.auth_manager.current_user = {"role": "editor"}
+        eq = {
+            "id": 10,
+            "inventory_number": "1895",
+            "name": "Электроэрозионный станок",
+            "accounts": "operator / password1\nadmin / password2",
+        }
+        dlg = DetailCardDialog(eq, self.db, self.router)
+        try:
+            self.assertEqual(dlg.accounts_input.toPlainText(), eq["accounts"])
+            self.assertEqual(dlg.accounts_input.height(), 96)
+
+            dlg.accounts_input.setPlainText("user / new-password")
+            with patch("ui.detail_card_dialog.QMessageBox.information"):
+                dlg.on_save()
+
+            self.assertEqual(
+                self.db.saved_equipment["accounts"],
+                "user / new-password",
+            )
+        finally:
+            dlg.close()
+            if dlg._photo_thread:
+                dlg._photo_thread.wait()
+
+    def test_pc_accounts_field_is_hidden_from_viewers(self):
+        self.db.auth_manager = AuthManager(self.db)
+        eq = {
+            "id": 10,
+            "inventory_number": "1895",
+            "name": "Электроэрозионный станок",
+            "accounts": "operator / password",
+        }
+
+        dlg = None
+        try:
+            for role, can_manage_accounts in (
+                ("viewer", False),
+                ("editor", True),
+                ("admin", True),
+            ):
+                self.db.auth_manager.current_user = {"role": role}
+                dlg = DetailCardDialog(eq, self.db, self.router)
+                self.assertEqual(
+                    dlg.accounts_input.isHidden(),
+                    not can_manage_accounts,
+                )
+                self.assertEqual(
+                    dlg.accounts_label.isHidden(),
+                    not can_manage_accounts,
+                )
+                self.assertEqual(
+                    dlg.accounts_input.isReadOnly(),
+                    not can_manage_accounts,
+                )
+                if not can_manage_accounts:
+                    self.assertEqual(dlg.accounts_input.toPlainText(), "")
+                dlg.close()
+                if dlg._photo_thread:
+                    dlg._photo_thread.wait()
+                dlg = None
+        finally:
+            if dlg:
+                dlg.close()
+                if dlg._photo_thread:
+                    dlg._photo_thread.wait()
 
     def test_document_browse_file_is_copied_into_shared_machine_folder(self):
         eq = {

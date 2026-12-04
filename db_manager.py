@@ -795,6 +795,12 @@ class DatabaseManager:
         item['rom'] = item.get('rom') or ''
         item['operating_system'] = item.get('operating_system') or ''
         item['antivirus'] = item.get('antivirus') or ''
+        auth = getattr(self, 'auth_manager', None)
+        item['accounts'] = (
+            (item.get('accounts') or '')
+            if auth and auth.can_edit()
+            else ''
+        )
         item['software_info'] = item.get('software_info') or ''
         item['tech_specs'] = item.get('tech_specs') or ''
         item['notes'] = item.get('notes') or ''
@@ -846,6 +852,7 @@ class DatabaseManager:
                     rom,
                     operating_system,
                     antivirus,
+                    accounts,
                     created_at
                 FROM equipment.v_machines_full
                 WHERE 1=1
@@ -897,6 +904,7 @@ class DatabaseManager:
                         cs.rom,
                         cs.operating_system,
                         cs.antivirus,
+                        cs.accounts,
                         m.created_at
                     FROM equipment.machines m
                     LEFT JOIN equipment.workshops w ON w.id = m.workshop_id
@@ -1390,7 +1398,7 @@ class DatabaseManager:
                     folder_path AS sub_folder, folder_path, controller, status,
                     commissioning_year AS year_built, commissioning_year,
                     ip_address, mac_address, screen, processor, ram, rom,
-                    operating_system, antivirus, created_at
+                    operating_system, antivirus, accounts, created_at
                 FROM equipment.v_machines_full
                 WHERE id = %s
             """
@@ -1406,7 +1414,7 @@ class DatabaseManager:
                         m.folder_path AS sub_folder, m.folder_path, m.controller, m.status,
                         m.commissioning_year AS year_built, m.commissioning_year,
                         cs.ip_address, cs.mac_address, cs.screen, cs.processor, cs.ram, cs.rom,
-                        cs.operating_system, cs.antivirus, m.created_at
+                        cs.operating_system, cs.antivirus, cs.accounts, m.created_at
                     FROM equipment.machines m
                     LEFT JOIN equipment.workshops w ON w.id = m.workshop_id
                     LEFT JOIN equipment.computer_specs cs ON cs.machine_id = m.id
@@ -1686,8 +1694,8 @@ class DatabaseManager:
             cur.execute(
                 """
                 INSERT INTO equipment.computer_specs (
-                    machine_id, mac_address, ip_address, screen, processor, ram, rom, operating_system, antivirus
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    machine_id, mac_address, ip_address, screen, processor, ram, rom, operating_system, antivirus, accounts
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (machine_id) DO UPDATE SET
                     mac_address = EXCLUDED.mac_address,
                     ip_address = EXCLUDED.ip_address,
@@ -1696,7 +1704,8 @@ class DatabaseManager:
                     ram = EXCLUDED.ram,
                     rom = EXCLUDED.rom,
                     operating_system = EXCLUDED.operating_system,
-                    antivirus = EXCLUDED.antivirus
+                    antivirus = EXCLUDED.antivirus,
+                    accounts = EXCLUDED.accounts
                 """,
                 (
                     machine_id,
@@ -1707,7 +1716,8 @@ class DatabaseManager:
                     eq_data.get('ram') or '',
                     eq_data.get('rom') or '',
                     eq_data.get('operating_system') or '',
-                    eq_data.get('antivirus') or ''
+                    eq_data.get('antivirus') or '',
+                    eq_data.get('accounts') or ''
                 )
             )
 

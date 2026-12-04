@@ -493,6 +493,13 @@ class DetailCardDialog(QDialog):
         self.antivirus_input = QLineEdit(str(self.eq_data.get('antivirus', '')))
         self.antivirus_input.setMinimumHeight(32)
 
+        self.accounts_input = QTextEdit()
+        self.accounts_input.setPlainText(str(self.eq_data.get('accounts', '')))
+        self.accounts_input.setFixedHeight(96)
+        self.accounts_input.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.accounts_input.setPlaceholderText("Логины и пароли учетных записей ПК")
+        self.accounts_label = QLabel("Учетные записи ПК:")
+
         tab2_layout.addRow("IP-адрес контроллера:", self.ip_input)
         tab2_layout.addRow("MAC-адрес сетевой карты:", self.mac_input)
         tab2_layout.addRow("Экран / монитор:", self.screen_input)
@@ -501,6 +508,7 @@ class DetailCardDialog(QDialog):
         tab2_layout.addRow("ПЗУ / SSD:", self.rom_input)
         tab2_layout.addRow("Операционная система:", self.os_input)
         tab2_layout.addRow("Антивирус:", self.antivirus_input)
+        tab2_layout.addRow(self.accounts_label, self.accounts_input)
 
         self.tab2_scroll.setWidget(self.tab2)
         self.tabs.addTab(self.tab2_scroll, "💻 Сеть и Софт")
@@ -919,6 +927,7 @@ class DetailCardDialog(QDialog):
         can_delete = auth.can_delete() if auth else True
         can_create = bool(auth and auth.is_admin())
         can_edit_fields = can_edit and (not self.is_new_equipment or can_create)
+        can_manage_accounts = bool(auth and auth.can_edit() and can_edit_fields)
 
         # General and technical specs inputs
         for inp in (
@@ -928,6 +937,11 @@ class DetailCardDialog(QDialog):
             self.rom_input, self.os_input, self.antivirus_input
         ):
             inp.setReadOnly(not can_edit_fields)
+        self.accounts_input.setVisible(can_manage_accounts)
+        self.accounts_label.setVisible(can_manage_accounts)
+        self.accounts_input.setReadOnly(not can_manage_accounts)
+        if not can_manage_accounts:
+            self.accounts_input.clear()
 
         self.workshop_combo.setEnabled(can_edit_fields)
         self.year_input.setEnabled(can_edit_fields)
@@ -1698,6 +1712,7 @@ class DetailCardDialog(QDialog):
             'rom': self.rom_input.text().strip(),
             'operating_system': self.os_input.text().strip(),
             'antivirus': self.antivirus_input.text().strip(),
+            'accounts': self.accounts_input.toPlainText().strip(),
         }
 
         # Save machine general data

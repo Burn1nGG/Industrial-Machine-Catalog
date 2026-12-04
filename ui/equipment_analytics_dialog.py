@@ -10,7 +10,7 @@ from PySide6.QtCharts import (
     QValueAxis,
 )
 from PySide6.QtCore import QDate, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QCursor, QPainter
+from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDateEdit,
@@ -301,6 +301,7 @@ class EquipmentAnalyticsPage(QWidget):
         axis.setRange(0, max(1, maximum))
         axis.setLabelFormat("%.0f")
         axis.setLabelsColor(QColor(text))
+        axis.setLabelsFont(QFont("Segoe UI", 8))
         axis.setGridLineColor(QColor(grid))
         axis.applyNiceNumbers()
         chart.addAxis(axis, alignment)
@@ -360,6 +361,7 @@ class EquipmentAnalyticsPage(QWidget):
             axis_x = QBarCategoryAxis()
             axis_x.append(categories)
             axis_x.setLabelsColor(QColor(text))
+            axis_x.setLabelsFont(QFont("Segoe UI", 8))
             axis_x.setLabelsAngle(-45 if len(categories) > 8 else 0)
             chart.addAxis(axis_x, Qt.AlignmentFlag.AlignBottom)
             series.attachAxis(axis_x)
@@ -399,7 +401,7 @@ class EquipmentAnalyticsPage(QWidget):
                 f"{row.get('inventory_number') or '—'} · {row.get('machine_name') or 'Без названия'}"
                 for row in rows
             ]
-            labels = [self._short_label(label, 22) for label in full_labels]
+            labels = [self._short_label(label, 14) for label in full_labels]
             values = [int(row.get("fault_count", 0) or 0) for row in rows]
             bar_set = QBarSet("Неисправности")
             bar_set.append(values)
@@ -410,6 +412,7 @@ class EquipmentAnalyticsPage(QWidget):
             axis_y = QBarCategoryAxis()
             axis_y.append(labels)
             axis_y.setLabelsColor(QColor(text))
+            axis_y.setLabelsFont(QFont("Segoe UI", 8))
             chart.addAxis(axis_y, Qt.AlignmentFlag.AlignLeft)
             series.attachAxis(axis_y)
             self._connect_bar_tooltips(
@@ -449,7 +452,7 @@ class EquipmentAnalyticsPage(QWidget):
         if workshops:
             values = [int(row.get("fault_count", 0) or 0) for row in workshops]
             full_labels = [str(row.get("workshop_name") or "Без цеха") for row in workshops]
-            labels = [self._short_label(label, 20) for label in full_labels]
+            labels = [self._short_label(label, 14) for label in full_labels]
             bar_set = QBarSet("Неисправности")
             bar_set.append(values)
             bar_set.setColor(QColor(accents[1]))
@@ -459,6 +462,7 @@ class EquipmentAnalyticsPage(QWidget):
             axis_y = QBarCategoryAxis()
             axis_y.append(labels)
             axis_y.setLabelsColor(QColor(text))
+            axis_y.setLabelsFont(QFont("Segoe UI", 8))
             chart.addAxis(axis_y, Qt.AlignmentFlag.AlignLeft)
             series.attachAxis(axis_y)
             self._connect_bar_tooltips(

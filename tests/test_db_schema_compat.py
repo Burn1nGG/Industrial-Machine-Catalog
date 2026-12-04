@@ -26,6 +26,7 @@ class SchemaCompatibilityTests(unittest.TestCase):
 
     def test_normalize_equipment_row_maps_computer_specs(self):
         db = DatabaseManager()
+        db.auth_manager.current_user = {'role': 'editor'}
         row = {
             'id': 1,
             'inventory_number': 111,
@@ -38,6 +39,7 @@ class SchemaCompatibilityTests(unittest.TestCase):
             'rom': '512 GB',
             'operating_system': 'Windows 11',
             'antivirus': 'Kaspersky',
+            'accounts': 'operator / password',
         }
 
         normalized = db._normalize_equipment_row(row)
@@ -48,6 +50,9 @@ class SchemaCompatibilityTests(unittest.TestCase):
         self.assertEqual(normalized['rom'], '512 GB')
         self.assertEqual(normalized['operating_system'], 'Windows 11')
         self.assertEqual(normalized['antivirus'], 'Kaspersky')
+        self.assertEqual(normalized['accounts'], 'operator / password')
+        db.auth_manager.current_user = {'role': 'viewer'}
+        self.assertEqual(db._normalize_equipment_row(row)['accounts'], '')
 
     def test_folder_router_handles_numeric_inventory_and_normalizes_archives(self):
         router = FolderRouter({
@@ -254,6 +259,7 @@ class SchemaCompatibilityTests(unittest.TestCase):
                 'controller': 'PLC',
                 'status': 'В работе',
                 'year_built': 2020,
+                'accounts': 'admin / secret-password',
             })
 
         machine_query, machine_params = next(
@@ -263,10 +269,17 @@ class SchemaCompatibilityTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIn('updated_by_user_id = %s', machine_query)
         self.assertEqual(machine_params[-2:], (42, 17))
+        specs_query, specs_params = next(
+            call.args for call in cur.execute.call_args_list
+            if 'INSERT INTO equipment.computer_specs' in call.args[0]
+        )
+        self.assertIn('accounts = EXCLUDED.accounts', specs_query)
+        self.assertEqual(specs_params[-1], 'admin / secret-password')
         audit_call = next(
             call for call in cur.execute.call_args_list
             if 'INSERT INTO equipment.audit_log' in call.args[0]
         )
+        self.assertNotIn('secret-password', repr(audit_call.args[1]))
         self.assertEqual(audit_call.args[1][3], 'equipment_update')
         conn.commit.assert_called_once()
 

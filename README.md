@@ -34,6 +34,8 @@ Desktop-приложение для Windows для поиска, учета и �
 ```text
 equipment_catalog/
 ├── main.py                         # Точка входа
+├── app_version.py                  # Версия и имя выпуска приложения
+├── updater.py                      # Проверка и установка обновлений
 ├── db_manager.py                   # Подключение и работа с PostgreSQL
 ├── auth_manager.py                 # Аутентификация и роли
 ├── credential_manager.py           # Хранение пароля в Windows Credential Manager
@@ -82,7 +84,8 @@ python build_exe.py
 dist\EquipmentCatalog.exe
 ```
 
-Сборка также использует конфигурацию из `EquipmentCatalog.spec` и включает папки `database` и `src`, а также файл `config.json`.
+Сборка также включает папки `database` и `src`, а также файл `config.json`. После успешной сборки скрипт автоматически публикует исполняемый файл и `version.json` в `\\Synology_DS423\Share_folder\New Archive\equipment_catalog`. У учетной записи сборщика должны быть права записи в эту папку. Пользователям следует запускать локальные копии EXE, а не общий файл с NAS; каталог локальной установки должен быть доступен пользователю для записи.
+
 
 Для собранного приложения путь к конфигурации определяется следующим образом:
 

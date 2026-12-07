@@ -34,10 +34,15 @@ class SidebarTests(unittest.TestCase):
         self.assertEqual(window.sidebar.width(), 68)
         self.assertEqual(window.btn_nav_catalog.text(), "▦")
         self.assertEqual(window.btn_nav_catalog.toolTip(), "Каталог")
+        self.assertIn("text-align: center", window.btn_theme.styleSheet())
 
         window.toggle_theme()
         self.assertEqual(window._theme, "light")
         self.assertIn("background-color: #F8FAFC", window.styleSheet())
+        self.assertIn("text-align: center", window.btn_theme.styleSheet())
+        window.btn_sidebar_toggle.click()
+        self.assertEqual(window.sidebar.width(), 236)
+        self.assertEqual(window.btn_theme.styleSheet(), "")
         saved_values = [call.args for call in settings.setValue.call_args_list]
         self.assertIn(("sidebar_collapsed", True), saved_values)
         self.assertIn(("theme", "light"), saved_values)

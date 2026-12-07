@@ -279,7 +279,7 @@ class MainWindow(QMainWindow):
 
         # Machine Number / Inventory Number
         self.num_input = QLineEdit()
-        self.num_input.setPlaceholderText("Инв. / серийный номер...")
+        self.num_input.setPlaceholderText("Инвентарный номер")
         self.num_input.setFixedHeight(32)
         self.num_input.setMinimumWidth(130)
         self.num_input.returnPressed.connect(self.on_search)
@@ -287,7 +287,7 @@ class MainWindow(QMainWindow):
 
         # Machine Name / Model
         self.name_input = QLineEdit()
-        self.name_input.setPlaceholderText("Название / модель станка / ЧПУ...")
+        self.name_input.setPlaceholderText("Название / Модель станка / ЧПУ / IP")
         self.name_input.setFixedHeight(32)
         self.name_input.setMinimumWidth(180)
         self.name_input.returnPressed.connect(self.on_search)
@@ -455,6 +455,9 @@ class MainWindow(QMainWindow):
             ("☀" if self._theme == "dark" else "☾")
             if collapsed
             else ("☀  Светлая тема" if self._theme == "dark" else "☾  Тёмная тема")
+        )
+        self.btn_theme.setStyleSheet(
+            "text-align: center; padding: 8px 0;" if collapsed else ""
         )
         self.btn_theme.setToolTip(
             "Переключить на светлую тему" if self._theme == "dark" else "Переключить на тёмную тему"

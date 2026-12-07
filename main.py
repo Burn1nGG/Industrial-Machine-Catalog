@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QIcon
 from PySide6.QtCore import Qt
 from ui.main_window import MainWindow
+from updater import AutoUpdateController
 
 
 def get_app_icon():
@@ -32,7 +33,9 @@ def get_app_icon():
 def main():
     # Задаём уникальный AppUserModelID для корректного отображения иконки на панели задач Windows
     try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("industrialsystems.equipmentcatalog.1.0")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "industrialsystems.equipmentcatalog.1.0"
+        )
     except Exception:
         pass
 
@@ -51,6 +54,10 @@ def main():
     if not app_icon.isNull():
         window.setWindowIcon(app_icon)
     window.showMaximized()
+
+    if getattr(sys, "frozen", False):
+        update_controller = AutoUpdateController(window)
+        update_controller.start()
 
     sys.exit(app.exec())
 
